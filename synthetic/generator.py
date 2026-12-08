@@ -5,9 +5,11 @@ with ground-truth JSON, 3 visual layouts per document type, 10 planted error typ
 and scan noise image-only PDFs for 4 packs.
 """
 
+import io
 import json
 import os
 import random
+import shutil
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 SEED = 42
@@ -184,7 +187,7 @@ def _draw_header(c: canvas.Canvas, title: str, layout: int, width: float, height
 
 
 def render_pdf(doc_type: str, data: dict[str, Any], layout: int, out_path: Path) -> None:
-    c = canvas.Canvas(str(out_path), pagesize=A4)
+    c = canvas.Canvas(str(out_path), pagesize=A4, invariant=1)
     width, height = A4
     titles = {
         "commercial_invoice": "Commercial Invoice",
@@ -316,7 +319,15 @@ def render_scanned_image_pdf(
     angle = rng.uniform(-1.8, 1.8)
     img = img.rotate(angle, fillcolor=(bg_val, bg_val, bg_val))
     img = img.filter(ImageFilter.GaussianBlur(radius=0.8))
-    img.save(str(out_path), "PDF", resolution=150.0)
+
+    jpeg_buffer = io.BytesIO()
+    img.save(jpeg_buffer, "JPEG", quality=92, optimize=True)
+    jpeg_buffer.seek(0)
+
+    c = canvas.Canvas(str(out_path), pagesize=A4, invariant=1)
+    c.drawImage(ImageReader(jpeg_buffer), 0, 0, width=A4[0], height=A4[1], mask=None)
+    c.showPage()
+    c.save()
 
 
 def main() -> None:
@@ -324,6 +335,8 @@ def main() -> None:
     fake = Faker()
     Faker.seed(SEED)
 
+    if OUT_DIR.exists():
+        shutil.rmtree(OUT_DIR)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, Any] = {"seed": SEED, "category": "Ceylon Tea", "packs": []}
 

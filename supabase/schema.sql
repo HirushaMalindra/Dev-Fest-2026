@@ -1,0 +1,314 @@
+create extension if not exists pgcrypto;
+
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+create or replace function public.current_organisation_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p.organisation_id
+  from public.profiles p
+  where p.user_id = auth.uid();
+$$;
+
+revoke execute on function public.current_organisation_ids() from public;
+grant execute on function public.current_organisation_ids() to authenticated;
+
+create table if not exists public.organisations (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null unique references public.organisations(id),
+  name text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.profiles (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  user_id uuid not null unique references auth.users(id) on delete cascade,
+  role text not null check (role in ('owner', 'documentation', 'viewer')),
+  display_name text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.shipments (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_reference text,
+  status text not null default 'draft',
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.shipment_parties (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid not null references public.shipments(id) on delete cascade,
+  party_type text not null check (party_type in ('exporter', 'buyer', 'consignee', 'carrier', 'notifier')),
+  legal_name text,
+  address text,
+  country text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.documents (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid not null references public.shipments(id) on delete cascade,
+  storage_path text not null,
+  doc_type text not null,
+  version integer not null default 1,
+  superseded boolean not null default false,
+  page_count integer,
+  sha256 text,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (organisation_id, sha256, doc_type)
+);
+
+create table if not exists public.claims (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid not null references public.shipments(id) on delete cascade,
+  document_id uuid not null references public.documents(id) on delete cascade,
+  fact text not null,
+  raw_text text,
+  value jsonb,
+  unit text,
+  page integer,
+  snippet text,
+  confidence numeric(5,4),
+  path text not null check (path in ('A', 'B', 'M')),
+  model_id text,
+  status text not null default 'proposed' check (status in ('proposed', 'agreed', 'disputed', 'confirmed', 'corrected')),
+  confirmed_by uuid references auth.users(id),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (document_id, fact, path)
+);
+
+create table if not exists public.checks (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid not null references public.shipments(id) on delete cascade,
+  claim_id uuid references public.claims(id) on delete set null,
+  fact text not null,
+  result text not null check (result in ('pass', 'fail', 'na', 'waived')),
+  severity text not null check (severity in ('critical', 'warning', 'info')),
+  rule_code text not null,
+  explanation text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.issues (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid not null references public.shipments(id) on delete cascade,
+  severity text not null check (severity in ('critical', 'warning', 'info')),
+  status text not null default 'open' check (status in ('open', 'assigned', 'awaiting_reply', 'fixed', 'closed', 'waived')),
+  suggested_fix_document text,
+  explanation text,
+  owner uuid references auth.users(id),
+  due_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.tasks (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid references public.shipments(id) on delete cascade,
+  issue_id uuid references public.issues(id) on delete cascade,
+  title text not null,
+  status text not null default 'open' check (status in ('open', 'in_progress', 'done', 'cancelled')),
+  assignee uuid references auth.users(id),
+  due_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.approvals (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid not null references public.shipments(id) on delete cascade,
+  approver uuid not null references auth.users(id),
+  decision text not null check (decision in ('approved', 'rejected', 'pending')),
+  comments text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.audit_events (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  actor uuid references auth.users(id),
+  action text not null,
+  entity text not null,
+  entity_id uuid,
+  before jsonb,
+  after jsonb,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.ai_cache (
+  id uuid primary key default gen_random_uuid(),
+  file_sha256 text not null,
+  kind text not null,
+  model_id text not null,
+  response jsonb not null,
+  created_at timestamptz not null default now(),
+  unique (file_sha256, kind, model_id)
+);
+
+create index if not exists idx_profiles_user_org on public.profiles(user_id, organisation_id);
+create index if not exists idx_shipments_org on public.shipments(organisation_id);
+create index if not exists idx_documents_shipment on public.documents(shipment_id);
+create index if not exists idx_documents_sha256 on public.documents(sha256);
+create index if not exists idx_claims_shipment_fact on public.claims(shipment_id, fact);
+create index if not exists idx_checks_shipment on public.checks(shipment_id);
+create index if not exists idx_issues_shipment_status on public.issues(shipment_id, status);
+create index if not exists idx_tasks_issue on public.tasks(issue_id);
+create index if not exists idx_audit_events_org_created on public.audit_events(organisation_id, created_at desc);
+create index if not exists idx_ai_cache_lookup on public.ai_cache(file_sha256, kind, model_id);
+
+drop trigger if exists organisations_updated_at on public.organisations;
+drop trigger if exists profiles_updated_at on public.profiles;
+drop trigger if exists shipments_updated_at on public.shipments;
+drop trigger if exists shipment_parties_updated_at on public.shipment_parties;
+drop trigger if exists documents_updated_at on public.documents;
+drop trigger if exists claims_updated_at on public.claims;
+drop trigger if exists checks_updated_at on public.checks;
+drop trigger if exists issues_updated_at on public.issues;
+drop trigger if exists tasks_updated_at on public.tasks;
+drop trigger if exists approvals_updated_at on public.approvals;
+
+create trigger organisations_updated_at before update on public.organisations for each row execute function public.set_updated_at();
+create trigger profiles_updated_at before update on public.profiles for each row execute function public.set_updated_at();
+create trigger shipments_updated_at before update on public.shipments for each row execute function public.set_updated_at();
+create trigger shipment_parties_updated_at before update on public.shipment_parties for each row execute function public.set_updated_at();
+create trigger documents_updated_at before update on public.documents for each row execute function public.set_updated_at();
+create trigger claims_updated_at before update on public.claims for each row execute function public.set_updated_at();
+create trigger checks_updated_at before update on public.checks for each row execute function public.set_updated_at();
+create trigger issues_updated_at before update on public.issues for each row execute function public.set_updated_at();
+create trigger tasks_updated_at before update on public.tasks for each row execute function public.set_updated_at();
+create trigger approvals_updated_at before update on public.approvals for each row execute function public.set_updated_at();
+
+alter table public.organisations enable row level security;
+alter table public.profiles enable row level security;
+alter table public.shipments enable row level security;
+alter table public.shipment_parties enable row level security;
+alter table public.documents enable row level security;
+alter table public.claims enable row level security;
+alter table public.checks enable row level security;
+alter table public.issues enable row level security;
+alter table public.tasks enable row level security;
+alter table public.approvals enable row level security;
+alter table public.audit_events enable row level security;
+alter table public.ai_cache enable row level security;
+
+create policy organisations_select on public.organisations for select to authenticated
+  using (id in (select organisation_id from public.current_organisation_ids()));
+create policy organisations_update on public.organisations for update to authenticated
+  using (id in (select organisation_id from public.current_organisation_ids()));
+
+create policy profiles_select on public.profiles for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy profiles_insert on public.profiles for insert to authenticated
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy profiles_update on public.profiles for update to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+
+create policy shipments_all on public.shipments for all to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy shipment_parties_all on public.shipment_parties for all to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy documents_all on public.documents for all to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy claims_all on public.claims for all to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy checks_all on public.checks for all to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy issues_all on public.issues for all to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy tasks_all on public.tasks for all to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy approvals_all on public.approvals for all to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy audit_select on public.audit_events for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy audit_insert on public.audit_events for insert to authenticated
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+
+create policy ai_cache_service_only on public.ai_cache for all to service_role
+  using (true)
+  with check (true);
+
+create or replace function public.prevent_audit_mutation()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  raise exception 'audit_events is append-only';
+end;
+$$;
+
+create trigger audit_events_append_only_update before update on public.audit_events for each row execute function public.prevent_audit_mutation();
+create trigger audit_events_append_only_delete before delete on public.audit_events for each row execute function public.prevent_audit_mutation();
+
+insert into storage.buckets (id, name, public)
+values ('documents', 'documents', false)
+on conflict (id) do update set public = excluded.public;
+
+create policy documents_storage_select on storage.objects for select to authenticated
+using (
+  bucket_id = 'documents'
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+);
+
+create policy documents_storage_insert on storage.objects for insert to authenticated
+with check (
+  bucket_id = 'documents'
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+);
+
+create policy documents_storage_update on storage.objects for update to authenticated
+using (
+  bucket_id = 'documents'
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+)
+with check (
+  bucket_id = 'documents'
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+);
+
+create policy documents_storage_delete on storage.objects for delete to authenticated
+using (
+  bucket_id = 'documents'
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+);
