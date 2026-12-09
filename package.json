@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
-    "eval": "vitest run eval",
+    "eval": "tsx eval/run_eval.ts",
     "extract:pathb": "tsx scripts/extract-pathb.ts",
     "demo:pipeline": "tsx scripts/pipeline-demo.ts"
   },
