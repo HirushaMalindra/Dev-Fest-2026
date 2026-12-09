@@ -76,13 +76,22 @@ create table if not exists public.documents (
   superseded boolean not null default false,
   page_count integer,
   sha256 text,
-  processing_status text not null default 'uploaded' check (processing_status in ('uploaded', 'reading', 'ready', 'failed')),
+  processing_status text not null default 'queued' check (processing_status in ('queued', 'reading', 'ready', 'failed')),
   processing_error text,
+  attempt_count integer not null default 0 check (attempt_count >= 0),
   created_by uuid references auth.users(id),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (organisation_id, sha256, doc_type)
 );
+
+alter table public.documents drop constraint if exists documents_processing_status_check;
+update public.documents set processing_status = 'queued' where processing_status = 'uploaded';
+alter table public.documents add constraint documents_processing_status_check
+  check (processing_status in ('queued', 'reading', 'ready', 'failed'));
+alter table public.documents add column if not exists attempt_count integer not null default 0;
+alter table public.documents drop constraint if exists documents_attempt_count_nonnegative;
+alter table public.documents add constraint documents_attempt_count_nonnegative check (attempt_count >= 0);
 
 create table if not exists public.claims (
   id uuid primary key default gen_random_uuid(),
@@ -99,6 +108,7 @@ create table if not exists public.claims (
   path text not null check (path in ('A', 'B', 'M')),
   model_id text,
   cache_hit boolean not null default false,
+  single_reader boolean not null default false,
   status text not null default 'proposed' check (status in ('proposed', 'agreed', 'disputed', 'confirmed', 'corrected')),
   confirmed_by uuid references auth.users(id),
   created_at timestamptz not null default now(),
@@ -173,6 +183,7 @@ create table if not exists public.audit_events (
 );
 
 alter table public.claims add column if not exists cache_hit boolean not null default false;
+alter table public.claims add column if not exists single_reader boolean not null default false;
 alter table public.issues add column if not exists cache_hit boolean not null default false;
 alter table public.audit_events add column if not exists cache_hit boolean;
 

@@ -90,6 +90,20 @@ describe("mergeClaims", () => {
       expect(c.singleReader).toBe(true);
     }
   });
+
+  it("marks every Path B claim single-reader when Path A has failed", () => {
+    const onlyB = makeClaim({
+      fact: "net_weight_kg",
+      path: "B",
+      model_id: null,
+      value: 1000,
+      unit: "kg",
+    });
+
+    expect(mergeClaims([], [onlyB])).toMatchObject([
+      { fact: "net_weight_kg", path: "B", singleReader: true, status: "proposed" },
+    ]);
+  });
 });
 
 describe("canonicalValue", () => {

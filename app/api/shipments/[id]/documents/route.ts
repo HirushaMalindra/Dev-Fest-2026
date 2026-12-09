@@ -1,8 +1,9 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { getServerContext } from "../../../../../src/lib/db/server";
 import { processDocument } from "../../../../../src/lib/pipeline";
+import { documentProcessingQueue } from "../../../../../src/lib/document-queue";
 
 const docTypeSchema = z.enum(["invoice", "packing_list", "bill_of_lading", "air_waybill", "purchase_order", "certificate", "unknown"]);
 
@@ -15,6 +16,26 @@ function inferDocType(fileName: string): z.infer<typeof docTypeSchema> {
   if (name.includes("purchase")) return "purchase_order";
   if (name.includes("certificate") || name.includes("cert")) return "certificate";
   return "unknown";
+}
+
+export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = z.object({ id: z.string().uuid() }).parse(await params);
+    const context = await getServerContext(request);
+    const { data: documents, error } = await context.supabase
+      .from("documents")
+      .select("id,doc_type,version,superseded,processing_status,processing_error,attempt_count,created_at")
+      .eq("shipment_id", id)
+      .eq("organisation_id", context.organisationId)
+      .order("created_at", { ascending: true });
+    if (error) throw new Error(error.message);
+    return NextResponse.json({ documents: documents ?? [] }, {
+      headers: { "Cache-Control": "no-store" },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -36,8 +57,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (!(file instanceof File)) throw new Error("A file field named 'file' is required");
 
     const mimeType = file.type || "application/octet-stream";
-    if (!mimeType.startsWith("application/pdf") && !mimeType.startsWith("image/")) {
-      throw new Error("Only PDF or image documents are accepted");
+    if (!mimeType.startsWith("application/pdf")) {
+      throw new Error("Only PDF documents are accepted");
     }
 
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -51,6 +72,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .eq("shipment_id", id)
       .eq("sha256", sha256)
       .maybeSingle();
+    if (existing.error) throw new Error(existing.error.message);
     if (existing.data) return NextResponse.json({ document: existing.data, duplicate: true });
 
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -75,14 +97,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         superseded: false,
         page_count: null,
         sha256,
-        processing_status: "uploaded",
+        processing_status: "queued",
+        attempt_count: 0,
         created_by: context.userId,
       })
       .select("*")
       .single();
     if (error) throw new Error(error.message);
 
-    await context.supabase.from("audit_events").insert({
+    const { error: auditError } = await context.supabase.from("audit_events").insert({
       organisation_id: context.organisationId,
       actor: context.userId,
       action: "document.uploaded",
@@ -91,17 +114,24 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       before: null,
       after: { storage_path: storagePath, doc_type: docType, sha256 },
     });
+    if (auditError) throw new Error(auditError.message);
 
-    const processing = await processDocument(context.supabase, {
-      id: document.id,
-      organisation_id: context.organisationId,
-      shipment_id: id,
-      storage_path: storagePath,
-      doc_type: docType,
-      sha256,
+    after(async () => {
+      const processing = await documentProcessingQueue(() => processDocument(context.supabase, {
+        id: document.id,
+        organisation_id: context.organisationId,
+        shipment_id: id,
+        storage_path: storagePath,
+        doc_type: docType,
+        sha256,
+        attempt_count: document.attempt_count,
+      }));
+      if (processing.status === "failed") {
+        console.error(`Document processing failed (${processing.documentId}): ${processing.error}`);
+      }
     });
 
-    return NextResponse.json({ document, processing }, { status: 201 });
+    return NextResponse.json({ document }, { status: 202 });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: 400 });

@@ -28,6 +28,7 @@ export interface ExtractDocumentOptions {
   modelId?: string;
   systemPrompt?: string;
   baseBackoffMs?: number;
+  onRetry?: (nextAttempt: number, maxAttempts: number, delayMs: number) => void | Promise<void>;
   generateContent?: (params: {
     model: string;
     contents: unknown;
@@ -121,6 +122,7 @@ async function sleep(ms: number): Promise<void> {
 export async function callWithBackoff<T>(
   fn: () => Promise<T>,
   baseBackoffMs: number,
+  onRetry?: (nextAttempt: number, maxAttempts: number, delayMs: number) => void | Promise<void>,
 ): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= MAX_RETRY_ATTEMPTS; attempt += 1) {
@@ -133,6 +135,7 @@ export async function callWithBackoff<T>(
         throw new Error(`Gemini API request failed: ${msg}`);
       }
       const delayMs = baseBackoffMs * Math.pow(2, attempt);
+      await onRetry?.(attempt + 2, MAX_RETRY_ATTEMPTS + 1, delayMs);
       await sleep(delayMs);
     }
   }
@@ -234,6 +237,7 @@ export async function extractDocument(
         config: requestConfig,
       }),
     baseBackoffMs,
+      options.onRetry,
   );
 
   const firstCheck = parseAndValidate(firstResponse.text);
@@ -275,6 +279,7 @@ export async function extractDocument(
         config: requestConfig,
       }),
     baseBackoffMs,
+      options.onRetry,
   );
 
   const repairCheck = parseAndValidate(repairResponse.text);

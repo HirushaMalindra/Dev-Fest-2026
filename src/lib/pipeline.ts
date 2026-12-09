@@ -15,6 +15,7 @@ export interface PipelineDocument {
   storage_path: string;
   doc_type: string;
   sha256: string | null;
+  attempt_count: number;
 }
 
 export interface PipelineResult {
@@ -45,22 +46,28 @@ export async function processDocument(
   document: PipelineDocument,
 ): Promise<PipelineResult> {
   try {
-    await supabase
+    const { error: startError } = await supabase
       .from("documents")
-      .update({ processing_status: "reading", processing_error: null })
+      .update({
+        processing_status: "reading",
+        processing_error: null,
+        attempt_count: document.attempt_count + 1,
+      })
       .eq("id", document.id)
       .eq("organisation_id", document.organisation_id);
+    if (startError) throw new Error(startError.message);
 
     const download = await supabase.storage.from("documents").download(document.storage_path);
     if (download.error) throw new Error(download.error.message);
     const bytes = new Uint8Array(await download.data.arrayBuffer());
 
     const sha256 = createHash("sha256").update(bytes).digest("hex");
-    await supabase
+    const { error: hashError } = await supabase
       .from("documents")
       .update({ sha256 })
       .eq("id", document.id)
       .eq("organisation_id", document.organisation_id);
+    if (hashError) throw new Error(hashError.message);
 
     const pathB = await extractPathB(bytes);
     const claimsB: LedgerClaim[] = pathB.map((claim) => ({
@@ -83,19 +90,45 @@ export async function processDocument(
 
     let claimsA: LedgerClaim[] = [];
     let extractionCacheHit = false;
+    let pathAError: string | null = null;
     if (hasGeminiModel()) {
-      const outcome = await extractDocument(bytes, "application/pdf");
-      if (outcome.status === "ok") {
-        extractionCacheHit = outcome.cached;
-        claimsA = extractionToClaims(outcome.data, outcome.model_id, {
-          shipment_id: document.shipment_id,
-          document_id: document.id,
-          organisation_id: document.organisation_id,
-        }).map((claim) => ({
-          ...claim,
-          document_type: document.doc_type,
-          cache_hit: outcome.cached,
-        }));
+      let retryStateError: Error | null = null;
+      try {
+        const outcome = await extractDocument(bytes, "application/pdf", {
+          onRetry: async (nextAttempt, maxAttempts) => {
+            const { error } = await supabase
+              .from("documents")
+              .update({
+                processing_error: `waiting for API quota, retrying (attempt ${nextAttempt} of ${maxAttempts})`,
+              })
+              .eq("id", document.id)
+              .eq("organisation_id", document.organisation_id);
+            if (error) {
+              retryStateError = new Error(error.message);
+              throw retryStateError;
+            }
+          },
+        });
+        if (outcome.status === "ok") {
+          extractionCacheHit = outcome.cached;
+          claimsA = extractionToClaims(outcome.data, outcome.model_id, {
+            shipment_id: document.shipment_id,
+            document_id: document.id,
+            organisation_id: document.organisation_id,
+          }).map((claim) => ({
+            ...claim,
+            document_type: document.doc_type,
+            cache_hit: outcome.cached,
+          }));
+        } else {
+          pathAError = outcome.error;
+        }
+      } catch (error) {
+        if (retryStateError) throw retryStateError;
+        if (!(error instanceof Error) || !error.message.startsWith("Gemini API request failed:")) {
+          throw error;
+        }
+        pathAError = error instanceof Error ? error.message : String(error);
       }
     }
 
@@ -114,6 +147,7 @@ export async function processDocument(
       path: claim.path,
       model_id: claim.model_id,
       cache_hit: claim.cache_hit ?? false,
+      single_reader: claim.singleReader ?? false,
       status: claim.status,
     }));
 
@@ -130,27 +164,31 @@ export async function processDocument(
       entity: "documents",
       entity_id: document.id,
       before: null,
-      after: { claimCount: rows.length, sha256 },
+      after: { claimCount: rows.length, sha256, pathAError },
       cache_hit: extractionCacheHit,
     });
     if (auditError) throw new Error(auditError.message);
 
-    await supabase
+    const { error: readyError } = await supabase
       .from("documents")
       .update({ processing_status: "ready", processing_error: null })
       .eq("id", document.id)
       .eq("organisation_id", document.organisation_id);
+    if (readyError) throw new Error(readyError.message);
 
     await runChecks(supabase, document.shipment_id, document.organisation_id);
     return { documentId: document.id, status: "ready", claimCount: rows.length };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await supabase
+    const { error: failureError } = await supabase
       .from("documents")
       .update({ processing_status: "failed", processing_error: message })
       .eq("id", document.id)
       .eq("organisation_id", document.organisation_id);
-    return { documentId: document.id, status: "failed", claimCount: 0, error: message };
+    const finalMessage = failureError
+      ? `${message}; could not persist failed status: ${failureError.message}`
+      : message;
+    return { documentId: document.id, status: "failed", claimCount: 0, error: finalMessage };
   }
 }
 
@@ -239,12 +277,19 @@ export async function runChecks(
     const discrepancy = createDiscrepancyRecord({ ...group, canonicalClaim: undefined }, routingClaims);
 
     let explanation: string | null = null;
+    let explanationError: string | null = null;
     let explanationCacheHit = false;
     if (hasGeminiModel()) {
-      const ai = await explainIssue(discrepancy);
-      if (ai.status === "ok") {
-        explanation = JSON.stringify(ai.data);
-        explanationCacheHit = ai.cached;
+      try {
+        const ai = await explainIssue(discrepancy);
+        if (ai.status === "ok") {
+          explanation = JSON.stringify(ai.data);
+          explanationCacheHit = ai.cached;
+        } else {
+          explanationError = ai.error;
+        }
+      } catch (error) {
+        explanationError = error instanceof Error ? error.message : String(error);
       }
     }
 
@@ -258,14 +303,14 @@ export async function runChecks(
       cache_hit: explanationCacheHit,
     }).select("id").single();
     if (issueError) throw new Error(issueError.message);
-    if (explanation !== null) {
+    if (explanation !== null || explanationError !== null) {
       const { error: explanationAuditError } = await supabase.from("audit_events").insert({
         organisation_id: organisationId,
-        action: "issue.explanation_generated",
+        action: explanationError ? "issue.explanation_failed" : "issue.explanation_generated",
         entity: "issues",
         entity_id: issue.id,
         before: null,
-        after: { explanation },
+        after: explanationError ? { error: explanationError } : { explanation },
         cache_hit: explanationCacheHit,
       });
       if (explanationAuditError) throw new Error(explanationAuditError.message);

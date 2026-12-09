@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractDocument, extractionToClaims, type AiCacheAdapter } from "../src/lib/ai/gemini";
+import { callWithBackoff, extractDocument, extractionToClaims, type AiCacheAdapter } from "../src/lib/ai/gemini";
 import { getExtractionJsonSchema, type ExtractionResult } from "../src/lib/ai/schemas";
 import { isCacheEnabled } from "../src/lib/config";
 
@@ -147,6 +147,23 @@ describe("Path A Gemini extraction", () => {
 
     expect(calls).toBe(3);
     expect(outcome.status).toBe("ok");
+  });
+
+  it("stops after four API attempts and reports the backoff progress", async () => {
+    let calls = 0;
+    const retries: number[] = [];
+
+    await expect(callWithBackoff(async () => {
+      calls += 1;
+      const error = new Error("429 rate limit") as Error & { status: number };
+      error.status = 429;
+      throw error;
+    }, 1, (nextAttempt) => {
+      retries.push(nextAttempt);
+    })).rejects.toThrow("429 rate limit");
+
+    expect(calls).toBe(4);
+    expect(retries).toEqual([2, 3, 4]);
   });
 
   it("converts extraction results into Path A proposed claims", () => {
