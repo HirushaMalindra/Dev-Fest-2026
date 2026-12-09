@@ -21,7 +21,7 @@ begin
     on conflict (id) do update set
       email = excluded.email,
       updated_at = now();
-  end;
+  end if;
 end;
 $$;
 
