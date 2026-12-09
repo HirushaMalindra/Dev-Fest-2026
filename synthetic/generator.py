@@ -1,8 +1,7 @@
 """
 Synthetic Export Pack Generator for ExportReady AI.
-Generates 15 Ceylon Tea export packs (Commercial Invoice, Packing List, Bill of Lading)
-with ground-truth JSON, 3 visual layouts per document type, 10 planted error types,
-and scan noise image-only PDFs for 4 packs.
+Generates main and hold-out Ceylon Tea export packs with separate seeds, manifests,
+ground-truth JSON, four visual layouts, and scanned documents.
 """
 
 import io
@@ -23,6 +22,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 SEED = 42
+HOLDOUT_SEED = 20261209
 OUT_DIR = Path(__file__).parent / "out"
 
 EXPORTERS = [
@@ -66,9 +66,15 @@ ERROR_TYPES = [
 ]
 
 
-def generate_pack_data(pack_idx: int, fake: Faker, rng: random.Random) -> dict[str, Any]:
-    pack_id = f"PACK-{pack_idx:03d}"
-    inv_num = f"SL-EXP-2026-{1000 + pack_idx}"
+def generate_pack_data(
+    pack_idx: int,
+    fake: Faker,
+    rng: random.Random,
+    pack_prefix: str = "PACK",
+    invoice_number_base: int = 1000,
+) -> dict[str, Any]:
+    pack_id = f"{pack_prefix}-{pack_idx:03d}"
+    inv_num = f"SL-EXP-2026-{invoice_number_base + pack_idx}"
     exporter = rng.choice(EXPORTERS)
     port_city, port_country = rng.choice(PORTS_OF_DISCHARGE)
     buyer_base = fake.company().replace(",", "")
@@ -178,12 +184,24 @@ def _draw_header(c: canvas.Canvas, title: str, layout: int, width: float, height
         c.line(20 * mm, height - 26 * mm, width - 20 * mm, height - 26 * mm)
         c.setFillColor(colors.black)
         return height - 35 * mm
-    else:
+    elif layout == 2:
         c.setFont("Courier-Bold", 16)
         c.drawCentredString(width / 2, height - 20 * mm, f"*** {title.upper()} ***")
         c.setLineWidth(0.8)
         c.rect(15 * mm, 15 * mm, width - 30 * mm, height - 30 * mm, fill=0, stroke=1)
         return height - 32 * mm
+    else:
+        c.setFillColor(colors.HexColor("#F3F4F6"))
+        c.rect(0, height - 48 * mm, width, 48 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.HexColor("#9A3412"))
+        c.rect(0, height - 48 * mm, 8 * mm, 48 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.HexColor("#111827"))
+        c.setFont("Helvetica-Bold", 17)
+        c.drawString(20 * mm, height - 22 * mm, title)
+        c.setStrokeColor(colors.HexColor("#D1D5DB"))
+        c.line(20 * mm, height - 30 * mm, width - 20 * mm, height - 30 * mm)
+        c.setFillColor(colors.black)
+        return height - 58 * mm
 
 
 def render_pdf(doc_type: str, data: dict[str, Any], layout: int, out_path: Path) -> None:
@@ -278,10 +296,10 @@ def render_pdf(doc_type: str, data: dict[str, Any], layout: int, out_path: Path)
     c.save()
 
 
-def render_scanned_image_pdf(
-    doc_type: str, data: dict[str, Any], out_path: Path, rng: random.Random
-) -> None:
-    """Render document to a Pillow image with scan noise (grey bg, rotation, blur) and save as image-only PDF."""
+def render_photographed_image(
+    doc_type: str, data: dict[str, Any], rng: random.Random
+) -> Image.Image:
+    """Render a photographed-style document image with rotation, blur, and grey paper."""
     w, h = 1240, 1754  # ~150 DPI A4
     bg_val = rng.randint(225, 238)
     img = Image.new("RGB", (w, h), (bg_val, bg_val, bg_val))
@@ -320,8 +338,15 @@ def render_scanned_image_pdf(
     img = img.rotate(angle, fillcolor=(bg_val, bg_val, bg_val))
     img = img.filter(ImageFilter.GaussianBlur(radius=0.8))
 
+    return img
+
+
+def render_scanned_image_pdf(
+    doc_type: str, data: dict[str, Any], out_path: Path, rng: random.Random
+) -> None:
+    """Save a photographed-style image inside an image-only PDF."""
     jpeg_buffer = io.BytesIO()
-    img.save(jpeg_buffer, "JPEG", quality=92, optimize=True)
+    render_photographed_image(doc_type, data, rng).save(jpeg_buffer, "JPEG", quality=92, optimize=True)
     jpeg_buffer.seek(0)
 
     c = canvas.Canvas(str(out_path), pagesize=A4, invariant=1)
@@ -330,78 +355,126 @@ def render_scanned_image_pdf(
     c.save()
 
 
-def main() -> None:
-    rng = random.Random(SEED)
+def generate_dataset(
+    output_dir: Path,
+    seed: int,
+    pack_prefix: str,
+    invoice_number_base: int,
+    error_assignments: dict[int, list[str]],
+    scan_packs: set[int],
+    photographed_scan_packs: set[int] | None = None,
+    cycle_layouts: bool = False,
+    layout_max: int = 3,
+) -> dict[str, Any]:
+    rng = random.Random(seed)
     fake = Faker()
-    Faker.seed(SEED)
+    Faker.seed(seed)
+    photographed_scan_packs = photographed_scan_packs or set()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    manifest: dict[str, Any] = {
+        "seed": seed,
+        "category": "Ceylon Tea",
+        "packs": [],
+    }
 
-    if OUT_DIR.exists():
-        shutil.rmtree(OUT_DIR)
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    manifest: dict[str, Any] = {"seed": SEED, "category": "Ceylon Tea", "packs": []}
-
-    # 5 clean packs (1..5), 10 error packs (6..15) covering all 10 error types
-    error_assignments: dict[int, list[str]] = {i: [] for i in range(1, 16)}
-    for idx, err in enumerate(ERROR_TYPES, start=6):
-        error_assignments[idx].append(err)
-    # Add a second error to 3 packs so we have 1 or 2 planted errors
-    error_assignments[6].append("currency_mismatch")
-    error_assignments[8].append("buyer_legal_suffix_difference")
-    error_assignments[11].append("package_count_mismatch")
-
-    scan_packs = {2, 7, 10, 14}  # 4 packs with scan noise image-only PDF
-
-    for pack_idx in range(1, 16):
-        gt = generate_pack_data(pack_idx, fake, rng)
-        pack_dir = OUT_DIR / gt["pack_id"]
+    for pack_idx in range(1, len(error_assignments) + 1):
+        gt = generate_pack_data(pack_idx, fake, rng, pack_prefix, invoice_number_base)
+        pack_dir = output_dir / gt["pack_id"]
         pack_dir.mkdir(parents=True, exist_ok=True)
 
         errors = error_assignments[pack_idx]
         doc_types = ["commercial_invoice", "packing_list", "bill_of_lading"]
         missing_doc = "packing_list" if "missing_document" in errors else None
+        doc_payloads = {doc_type: gt for doc_type in doc_types}
+        for error_type in errors:
+            if error_type == "missing_document":
+                gt["planted_errors"].append({"type": error_type, "document": missing_doc})
+                continue
+            target_doc = (
+                "packing_list"
+                if error_type in ("package_count_mismatch", "net_weight_mismatch", "gross_less_than_net")
+                else "bill_of_lading"
+            )
+            if error_type in ("total_not_sum_of_lines", "currency_mismatch"):
+                target_doc = "commercial_invoice"
+            doc_payloads[target_doc] = apply_error_to_doc(doc_payloads[target_doc], error_type, target_doc, rng)
+            gt["planted_errors"].append({"type": error_type, "document": target_doc})
 
-        doc_payloads = {dt: gt for dt in doc_types}
-        for err in errors:
-            if err == "missing_document":
-                gt["planted_errors"].append({"type": err, "document": missing_doc})
-            else:
-                target_doc = "packing_list" if err in ("package_count_mismatch", "net_weight_mismatch", "gross_less_than_net") else "bill_of_lading"
-                if err in ("total_not_sum_of_lines", "currency_mismatch"):
-                    target_doc = "commercial_invoice"
-                doc_payloads[target_doc] = apply_error_to_doc(doc_payloads[target_doc], err, target_doc, rng)
-                gt["planted_errors"].append({"type": err, "document": target_doc})
-
-        with open(pack_dir / "ground_truth.json", "w", encoding="utf-8") as f:
-            json.dump(gt, f, indent=2)
+        with open(pack_dir / "ground_truth.json", "w", encoding="utf-8") as file:
+            json.dump(gt, file, indent=2)
 
         files_created = ["ground_truth.json"]
         scan_file = None
-        for dt in doc_types:
-            if dt == missing_doc:
+        for document_index, doc_type in enumerate(doc_types):
+            if doc_type == missing_doc:
                 continue
-            pdf_name = f"{dt}.pdf"
+            layout = (pack_idx + document_index) % 4 if cycle_layouts else rng.randint(0, layout_max)
+            if doc_type == "commercial_invoice" and pack_idx in photographed_scan_packs:
+                image_name = f"{doc_type}.jpg"
+                image = render_photographed_image(doc_type, doc_payloads[doc_type], rng)
+                image.save(pack_dir / image_name, "JPEG", quality=92, optimize=True)
+                files_created.append(image_name)
+                scan_file = image_name
+                continue
+
+            pdf_name = f"{doc_type}.pdf"
             pdf_path = pack_dir / pdf_name
-            layout = rng.randint(0, 2)
-            if pack_idx in scan_packs and dt == "commercial_invoice":
-                render_scanned_image_pdf(dt, doc_payloads[dt], pdf_path, rng)
+            if pack_idx in scan_packs and doc_type == "commercial_invoice":
+                render_scanned_image_pdf(doc_type, doc_payloads[doc_type], pdf_path, rng)
                 scan_file = pdf_name
             else:
-                render_pdf(dt, doc_payloads[dt], layout, pdf_path)
+                render_pdf(doc_type, doc_payloads[doc_type], layout, pdf_path)
             files_created.append(pdf_name)
 
-        manifest["packs"].append(
-            {
-                "pack_id": gt["pack_id"],
-                "files": files_created,
-                "planted_errors": gt["planted_errors"],
-                "scan_noise_file": scan_file,
-            }
-        )
+        manifest["packs"].append({
+            "pack_id": gt["pack_id"],
+            "files": files_created,
+            "planted_errors": gt["planted_errors"],
+            "scan_noise_file": scan_file,
+        })
 
-    with open(OUT_DIR / "manifest.json", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2)
+    with open(output_dir / "manifest.json", "w", encoding="utf-8") as file:
+        json.dump(manifest, file, indent=2)
+    return manifest
 
-    print(f"Generated {len(manifest['packs'])} packs in {OUT_DIR}")
+
+def main() -> None:
+    if OUT_DIR.exists():
+        shutil.rmtree(OUT_DIR)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    error_assignments: dict[int, list[str]] = {i: [] for i in range(1, 16)}
+    for idx, err in enumerate(ERROR_TYPES, start=6):
+        error_assignments[idx].append(err)
+    error_assignments[6].append("currency_mismatch")
+    error_assignments[8].append("buyer_legal_suffix_difference")
+    error_assignments[11].append("package_count_mismatch")
+
+    generate_dataset(
+        OUT_DIR, SEED, "PACK", 1000, error_assignments, {2, 7, 10, 14}, layout_max=2,
+    )
+    holdout_assignments = {
+        1: [],
+        2: ["package_count_mismatch"],
+        3: ["gross_less_than_net"],
+    }
+    generate_dataset(
+        OUT_DIR / "holdout",
+        HOLDOUT_SEED,
+        "HOLDOUT",
+        2000,
+        holdout_assignments,
+        set(),
+        photographed_scan_packs={1},
+        cycle_layouts=True,
+    )
+
+    first_pack = json.loads((OUT_DIR / "PACK-001" / "ground_truth.json").read_text(encoding="utf-8"))
+    render_photographed_image("commercial_invoice", first_pack, random.Random(SEED + 1)).save(
+        OUT_DIR / "scanned-invoice.png",
+        "PNG",
+    )
+    print(f"Generated 15 main packs and 3 hold-out packs in {OUT_DIR}")
 
 
 if __name__ == "__main__":

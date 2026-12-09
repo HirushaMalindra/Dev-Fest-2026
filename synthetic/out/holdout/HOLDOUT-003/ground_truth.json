@@ -1,0 +1,58 @@
+{
+  "pack_id": "HOLDOUT-003",
+  "invoice_number": "SL-EXP-2026-2003",
+  "buyer_name": "Hernandez Fischer and Johnston GmbH",
+  "buyer_address": "36400 Laura Parkway, Jebel Ali, UAE",
+  "exporter_name": "Serendib Leaf Exports (Pvt) Ltd",
+  "exporter_address": "Serendib Leaf Exports (Pvt) Ltd, 18 Ward Place, Colombo 07, Sri Lanka",
+  "product_description": "Ceylon Tea Assortment (Bulk & Loose Leaf)",
+  "quantity": 3140,
+  "quantity_unit": "kg",
+  "package_count": 126,
+  "net_weight_kg": 3140.0,
+  "gross_weight_kg": 3329.0,
+  "currency": "GBP",
+  "total_value": 17535.47,
+  "line_items": [
+    {
+      "description": "Ceylon Green Tea Young Hyson (Tea-Cat-B)",
+      "quantity": 801,
+      "unit": "kg",
+      "unit_price": 6.68,
+      "line_total": 5350.68
+    },
+    {
+      "description": "Ceylon Black Tea BOPF Grade (Tea-Cat-A)",
+      "quantity": 754,
+      "unit": "kg",
+      "unit_price": 4.73,
+      "line_total": 3566.42
+    },
+    {
+      "description": "Ceylon Earl Grey Loose Leaf (Tea-Cat-C)",
+      "quantity": 394,
+      "unit": "kg",
+      "unit_price": 5.46,
+      "line_total": 2151.24
+    },
+    {
+      "description": "Ceylon Cinnamon Spiced Tea (Tea-Cat-D)",
+      "quantity": 1191,
+      "unit": "kg",
+      "unit_price": 5.43,
+      "line_total": 6467.13
+    }
+  ],
+  "invoice_date": "2026-10-03",
+  "ship_date": "2026-10-05",
+  "incoterm": "EXW",
+  "transport_mode": "Sea Freight",
+  "port_of_loading": "Colombo, Sri Lanka",
+  "port_of_discharge": "Jebel Ali, UAE",
+  "planted_errors": [
+    {
+      "type": "gross_less_than_net",
+      "document": "packing_list"
+    }
+  ]
+}

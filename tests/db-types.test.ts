@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimSchema, organisationRoleSchema, organisationSchema } from "../src/lib/db/types";
+import { claimSchema, organisationRoleSchema, organisationSchema, shipmentSchema } from "../src/lib/db/types";
 
 describe("database zod schemas", () => {
   it("validates organisation roles", () => {
@@ -31,6 +31,21 @@ describe("database zod schemas", () => {
       status: "proposed",
       created_at: "2026-12-09T00:00:00Z",
       updated_at: "2026-12-09T00:00:00Z",
-    }).status).toBe("proposed");
+    })).toMatchObject({ status: "proposed", cache_hit: false });
+  });
+
+  it("validates shipment product and quantity fields", () => {
+    expect(shipmentSchema.parse({
+      id: "30000000-0000-4000-8000-000000000001",
+      organisation_id: "20000000-0000-4000-8000-000000000001",
+      product_description: "Ceylon tea",
+      quantity: 1000,
+      currency: "USD",
+      incoterm: "FOB",
+      transport_mode: "Sea Freight",
+      status: "draft",
+      created_at: "2026-12-09T00:00:00Z",
+      updated_at: "2026-12-09T00:00:00Z",
+    }).quantity).toBe(1000);
   });
 });

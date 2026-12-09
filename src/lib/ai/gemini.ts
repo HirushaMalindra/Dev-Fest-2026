@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
 import { createClient } from "@supabase/supabase-js";
-import { getModelConfig } from "../config";
+import { getModelConfig, isCacheEnabled } from "../config";
 import {
   extractionResultSchema,
   getExtractionJsonSchema,
@@ -28,6 +28,7 @@ export interface ExtractDocumentOptions {
   modelId?: string;
   systemPrompt?: string;
   baseBackoffMs?: number;
+  onRetry?: (nextAttempt: number, maxAttempts: number, delayMs: number) => void | Promise<void>;
   generateContent?: (params: {
     model: string;
     contents: unknown;
@@ -36,6 +37,10 @@ export interface ExtractDocumentOptions {
 }
 
 export function createSupabaseCacheAdapter<T = unknown>(): AiCacheAdapter<T> | null {
+  if (!isCacheEnabled()) {
+    return null;
+  }
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!url || !serviceKey) {
@@ -56,13 +61,16 @@ export function createSupabaseCacheAdapter<T = unknown>(): AiCacheAdapter<T> | n
         .eq("model_id", modelId)
         .maybeSingle();
 
-      if (error || !data) {
+      if (error) {
+        throw new Error(`AI cache lookup failed: ${error.message}`);
+      }
+      if (!data) {
         return null;
       }
       return data.response;
     },
     async set(fileSha256, kind, modelId, response) {
-      await supabase.from("ai_cache").upsert(
+      const { error } = await supabase.from("ai_cache").upsert(
         {
           file_sha256: fileSha256,
           kind,
@@ -71,6 +79,9 @@ export function createSupabaseCacheAdapter<T = unknown>(): AiCacheAdapter<T> | n
         },
         { onConflict: "file_sha256,kind,model_id" },
       );
+      if (error) {
+        throw new Error(`AI cache write failed: ${error.message}`);
+      }
     },
   };
 }
@@ -111,6 +122,7 @@ async function sleep(ms: number): Promise<void> {
 export async function callWithBackoff<T>(
   fn: () => Promise<T>,
   baseBackoffMs: number,
+  onRetry?: (nextAttempt: number, maxAttempts: number, delayMs: number) => void | Promise<void>,
 ): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= MAX_RETRY_ATTEMPTS; attempt += 1) {
@@ -123,6 +135,7 @@ export async function callWithBackoff<T>(
         throw new Error(`Gemini API request failed: ${msg}`);
       }
       const delayMs = baseBackoffMs * Math.pow(2, attempt);
+      await onRetry?.(attempt + 2, MAX_RETRY_ATTEMPTS + 1, delayMs);
       await sleep(delayMs);
     }
   }
@@ -224,6 +237,7 @@ export async function extractDocument(
         config: requestConfig,
       }),
     baseBackoffMs,
+      options.onRetry,
   );
 
   const firstCheck = parseAndValidate(firstResponse.text);
@@ -265,6 +279,7 @@ export async function extractDocument(
         config: requestConfig,
       }),
     baseBackoffMs,
+      options.onRetry,
   );
 
   const repairCheck = parseAndValidate(repairResponse.text);
@@ -286,6 +301,7 @@ export async function extractDocument(
     error: repairCheck.error,
     model_id: modelId,
     file_sha256: fileSha256,
+    cached: false,
   };
 }
 

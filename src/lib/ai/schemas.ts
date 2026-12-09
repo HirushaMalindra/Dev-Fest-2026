@@ -62,6 +62,7 @@ export type ExtractDocumentOutcome =
       error: string;
       model_id: string;
       file_sha256: string;
+      cached: false;
     };
 
 export function getExtractionJsonSchema(): unknown {

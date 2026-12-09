@@ -1,0 +1,49 @@
+{
+  "seed": 20261209,
+  "category": "Ceylon Tea",
+  "packs": [
+    {
+      "pack_id": "HOLDOUT-001",
+      "files": [
+        "ground_truth.json",
+        "commercial_invoice.jpg",
+        "packing_list.pdf",
+        "bill_of_lading.pdf"
+      ],
+      "planted_errors": [],
+      "scan_noise_file": "commercial_invoice.jpg"
+    },
+    {
+      "pack_id": "HOLDOUT-002",
+      "files": [
+        "ground_truth.json",
+        "commercial_invoice.pdf",
+        "packing_list.pdf",
+        "bill_of_lading.pdf"
+      ],
+      "planted_errors": [
+        {
+          "type": "package_count_mismatch",
+          "document": "packing_list"
+        }
+      ],
+      "scan_noise_file": null
+    },
+    {
+      "pack_id": "HOLDOUT-003",
+      "files": [
+        "ground_truth.json",
+        "commercial_invoice.pdf",
+        "packing_list.pdf",
+        "bill_of_lading.pdf"
+      ],
+      "planted_errors": [
+        {
+          "type": "gross_less_than_net",
+          "document": "packing_list"
+        }
+      ],
+      "scan_noise_file": null
+    }
+  ]
+}

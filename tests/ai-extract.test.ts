@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { extractDocument, extractionToClaims, type AiCacheAdapter } from "../src/lib/ai/gemini";
+import { callWithBackoff, extractDocument, extractionToClaims, type AiCacheAdapter } from "../src/lib/ai/gemini";
 import { getExtractionJsonSchema, type ExtractionResult } from "../src/lib/ai/schemas";
+import { isCacheEnabled } from "../src/lib/config";
 
 const SAMPLE_RESULT: ExtractionResult = {
   document_type: "invoice",
@@ -40,6 +43,10 @@ function makeMemoryCache(): AiCacheAdapter & { store: Map<string, unknown> } {
 }
 
 describe("Path A Gemini extraction", () => {
+  it("keeps persistent caching disabled by default", () => {
+    expect(isCacheEnabled()).toBe(false);
+  });
+
   it("generates a JSON schema from the zod extraction schema", () => {
     const schema = getExtractionJsonSchema() as Record<string, unknown>;
     expect(schema).toHaveProperty("type", "object");
@@ -144,6 +151,23 @@ describe("Path A Gemini extraction", () => {
     expect(outcome.status).toBe("ok");
   });
 
+  it("stops after four API attempts and reports the backoff progress", async () => {
+    let calls = 0;
+    const retries: number[] = [];
+
+    await expect(callWithBackoff(async () => {
+      calls += 1;
+      const error = new Error("429 rate limit") as Error & { status: number };
+      error.status = 429;
+      throw error;
+    }, 1, (nextAttempt) => {
+      retries.push(nextAttempt);
+    })).rejects.toThrow("429 rate limit");
+
+    expect(calls).toBe(4);
+    expect(retries).toEqual([2, 3, 4]);
+  });
+
   it("converts extraction results into Path A proposed claims", () => {
     const claims = extractionToClaims(SAMPLE_RESULT, "gemini-test");
     expect(claims).toHaveLength(2);
@@ -155,5 +179,23 @@ describe("Path A Gemini extraction", () => {
       model_id: "gemini-test",
       status: "proposed",
     });
+  });
+
+  it("sends a synthetic scanned PNG to Gemini with its image MIME type", async () => {
+    const imageBytes = readFileSync(path.join(process.cwd(), "synthetic", "out", "scanned-invoice.png"));
+    let requestContents: unknown;
+
+    const outcome = await extractDocument(imageBytes, "image/png", {
+      modelId: "gemini-test",
+      systemPrompt: "test",
+      cache: makeMemoryCache(),
+      generateContent: async (params) => {
+        requestContents = params.contents;
+        return { text: JSON.stringify(SAMPLE_RESULT) };
+      },
+    });
+
+    expect(outcome.status).toBe("ok");
+    expect(JSON.stringify(requestContents)).toContain('"mimeType":"image/png"');
   });
 });

@@ -1,7 +1,7 @@
+import { getRequiredDocumentTypes, normalizeDocumentType } from "../checklist";
+
 export const REQUIRED_DOCUMENTS = [
-  "invoice",
-  "packing_list",
-  "bill_of_lading",
+  ...getRequiredDocumentTypes(),
 ] as const;
 
 export const CRITICAL_FACTS = [
@@ -57,16 +57,10 @@ export interface GateEvaluation {
   gates: GateResult[];
 }
 
-function normaliseDocType(docType: string): string {
-  const lower = docType.trim().toLowerCase();
-  if (lower === "commercial_invoice") return "invoice";
-  return lower;
-}
-
 export function evaluateGates(shipment: GateShipmentInput): GateEvaluation {
-  const required = (shipment.requiredDocuments ?? REQUIRED_DOCUMENTS).map(normaliseDocType);
+  const required = (shipment.requiredDocuments ?? REQUIRED_DOCUMENTS).map(normalizeDocumentType);
   const activeDocs = shipment.documents.filter((doc) => !doc.superseded);
-  const presentDocTypes = new Set(activeDocs.map((doc) => normaliseDocType(doc.doc_type)));
+  const presentDocTypes = new Set(activeDocs.map((doc) => normalizeDocumentType(doc.doc_type)));
 
   const missingDocs = required.filter((docType) => !presentDocTypes.has(docType));
   const docsGate: GateResult =

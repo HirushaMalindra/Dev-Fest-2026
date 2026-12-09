@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerContext } from "../../../src/lib/db/server";
+import { getRequestErrorStatus, getServerContext } from "../../../src/lib/db/server";
 
 const createShipmentSchema = z.object({
   shipment_reference: z.string().trim().min(1).optional(),
   buyer_name: z.string().trim().min(1).optional(),
   product_description: z.string().trim().min(1).optional(),
-  quantity: z.number().finite().optional(),
+  quantity: z.number().finite().positive().optional(),
   currency: z.string().trim().length(3).optional(),
   destination: z.string().trim().min(1).optional(),
   incoterm: z.string().trim().min(1).optional(),
@@ -16,13 +16,18 @@ const createShipmentSchema = z.object({
 export async function POST(request: NextRequest) {
   try {
     const body = createShipmentSchema.parse(await request.json());
-    const context = await getServerContext(request);
+    const context = await getServerContext(request, "write");
 
     const { data: shipment, error } = await context.supabase
       .from("shipments")
       .insert({
         organisation_id: context.organisationId,
         shipment_reference: body.shipment_reference,
+        product_description: body.product_description,
+        quantity: body.quantity,
+        currency: body.currency,
+        incoterm: body.incoterm,
+        transport_mode: body.transport_mode,
         status: "draft",
         created_by: context.userId,
       })
@@ -40,20 +45,21 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    await context.supabase.from("audit_events").insert({
+    const { error: auditError } = await context.supabase.from("audit_events").insert({
       organisation_id: context.organisationId,
       actor: context.userId,
       action: "shipment.created",
       entity: "shipments",
       entity_id: shipment.id,
       before: null,
-      after: shipment,
+      after: { shipment, buyer_name: body.buyer_name, destination: body.destination },
     });
+    if (auditError) throw new Error(auditError.message);
 
     return NextResponse.json({ shipment }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }
 
@@ -69,6 +75,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ shipments: data ?? [] });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }

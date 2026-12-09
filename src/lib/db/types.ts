@@ -53,6 +53,11 @@ export const shipmentSchema = z.object({
   id: z.string().uuid(),
   organisation_id: z.string().uuid(),
   shipment_reference: z.string().nullable().optional(),
+  product_description: z.string().nullable().optional(),
+  quantity: z.number().positive().nullable().optional(),
+  currency: z.string().nullable().optional(),
+  incoterm: z.string().nullable().optional(),
+  transport_mode: z.string().nullable().optional(),
   status: z.string().min(1),
   created_by: z.string().uuid().nullable().optional(),
   created_at: z.string(),
@@ -76,13 +81,15 @@ export const documentSchema = z.object({
   organisation_id: z.string().uuid(),
   shipment_id: z.string().uuid(),
   storage_path: z.string().min(1),
+  mime_type: z.enum(["application/pdf", "image/jpeg", "image/png"]).default("application/pdf"),
   doc_type: z.string().min(1),
   version: z.number().int().positive(),
   superseded: z.boolean(),
   page_count: z.number().int().nonnegative().nullable().optional(),
   sha256: z.string().nullable().optional(),
-  processing_status: z.enum(["uploaded", "reading", "ready", "failed"]).default("uploaded"),
+  processing_status: z.enum(["queued", "reading", "ready", "failed"]).default("queued"),
   processing_error: z.string().nullable().optional(),
+  attempt_count: z.number().int().nonnegative().default(0),
   created_by: z.string().uuid().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
@@ -102,6 +109,8 @@ export const claimSchema = z.object({
   confidence: z.number().min(0).max(1).nullable().optional(),
   path: claimPathSchema,
   model_id: z.string().nullable().optional(),
+  cache_hit: z.boolean().default(false),
+  single_reader: z.boolean().default(false),
   status: claimStatusSchema,
   confirmed_by: z.string().uuid().nullable().optional(),
   created_at: z.string(),
@@ -112,6 +121,7 @@ export const checkSchema = z.object({
   id: z.string().uuid(),
   organisation_id: z.string().uuid(),
   shipment_id: z.string().uuid(),
+  run_id: z.string().uuid(),
   claim_id: z.string().uuid().nullable().optional(),
   fact: z.string().min(1),
   result: checkResultSchema,
@@ -122,6 +132,17 @@ export const checkSchema = z.object({
   updated_at: z.string(),
 });
 
+export const checkRunSchema = z.object({
+  run_id: z.string().uuid(),
+  organisation_id: z.string().uuid(),
+  shipment_id: z.string().uuid(),
+  status: z.enum(["running", "completed", "failed"]),
+  check_count: z.number().int().nonnegative(),
+  issue_count: z.number().int().nonnegative(),
+  created_at: z.string(),
+  completed_at: z.string().nullable().optional(),
+});
+
 export const issueSchema = z.object({
   id: z.string().uuid(),
   organisation_id: z.string().uuid(),
@@ -130,6 +151,7 @@ export const issueSchema = z.object({
   status: issueStatusSchema,
   suggested_fix_document: z.string().nullable().optional(),
   explanation: z.string().nullable().optional(),
+  cache_hit: z.boolean().default(false),
   owner: z.string().uuid().nullable().optional(),
   due_at: z.string().nullable().optional(),
   created_at: z.string(),
@@ -163,12 +185,14 @@ export const approvalSchema = z.object({
 export const auditEventSchema = z.object({
   id: z.string().uuid(),
   organisation_id: z.string().uuid(),
+  shipment_id: z.string().uuid().nullable().optional(),
   actor: z.string().uuid().nullable().optional(),
   action: z.string().min(1),
   entity: z.string().min(1),
   entity_id: z.string().uuid().nullable().optional(),
   before: z.unknown().nullable().optional(),
   after: z.unknown().nullable().optional(),
+  cache_hit: z.boolean().nullable().optional(),
   created_at: z.string(),
 });
 
@@ -188,6 +212,7 @@ export type ShipmentParty = z.infer<typeof shipmentPartySchema>;
 export type Document = z.infer<typeof documentSchema>;
 export type Claim = z.infer<typeof claimSchema>;
 export type Check = z.infer<typeof checkSchema>;
+export type CheckRun = z.infer<typeof checkRunSchema>;
 export type Issue = z.infer<typeof issueSchema>;
 export type Task = z.infer<typeof taskSchema>;
 export type Approval = z.infer<typeof approvalSchema>;

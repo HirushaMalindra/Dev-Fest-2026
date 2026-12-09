@@ -185,7 +185,12 @@ describe("required_documents_present", () => {
   it("reports every missing required document", () => {
     const result = ruleResult("required_documents_present", context({ presentDocuments: [] }));
     expect(result.status).toBe("fail");
-    expect(result.valuesCompared).toMatchObject({ missing: ["commercial_invoice", "packing_list", "bill_of_lading"] });
+    expect(result.valuesCompared).toMatchObject({ missing: ["invoice", "packing_list", "bill_of_lading"] });
+  });
+  it("normalises the commercial_invoice alias from older document data", () => {
+    expect(ruleResult("required_documents_present", context({
+      presentDocuments: ["commercial_invoice", "packing_list", "bill_of_lading"],
+    })).status).toBe("pass");
   });
   it("uses custom required document configuration", () => {
     expect(ruleResult("required_documents_present", context({ requiredDocuments: ["commercial_invoice"], presentDocuments: ["commercial_invoice"] })).status).toBe("pass");

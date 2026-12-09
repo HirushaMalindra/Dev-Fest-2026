@@ -180,6 +180,16 @@ export function parsePathBText(pages: PdfTextPage[]): PathBClaim[] {
   return [...unique.values()].sort((a, b) => a.fact.localeCompare(b.fact));
 }
 
+async function ocrImage(imageBytes: Uint8Array): Promise<string> {
+  const worker = await createWorker("eng");
+  try {
+    const result = await worker.recognize(Buffer.from(imageBytes));
+    return result.data.text;
+  } finally {
+    await worker.terminate();
+  }
+}
+
 async function ocrPage(pdfBytes: Uint8Array, pageNumber: number): Promise<string> {
   const { getDocument, version } = await import("pdfjs-dist/legacy/build/pdf.mjs");
   void version;
@@ -197,18 +207,22 @@ async function ocrPage(pdfBytes: Uint8Array, pageNumber: number): Promise<string
     viewport,
   }).promise;
 
-  const worker = await createWorker("eng");
-  try {
-    const result = await worker.recognize(canvas.toBuffer("image/png"));
-    return result.data.text;
-  } finally {
-    await worker.terminate();
-  }
+  return ocrImage(canvas.toBuffer("image/png"));
 }
 
-export async function extractPathB(pdfBytes: Uint8Array): Promise<PathBClaim[]> {
+export async function extractPathB(
+  fileBytes: Uint8Array,
+  mimeType = "application/pdf",
+): Promise<PathBClaim[]> {
+  if (mimeType === "image/png" || mimeType === "image/jpeg") {
+    return parsePathBText([{ page: 1, text: await ocrImage(fileBytes) }]);
+  }
+  if (mimeType !== "application/pdf") {
+    throw new Error(`Unsupported document type for Path B: ${mimeType}`);
+  }
+
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  const document = await pdfjs.getDocument({ data: pdfBytes.slice() }).promise;
+  const document = await pdfjs.getDocument({ data: fileBytes.slice() }).promise;
   const pages: PdfTextPage[] = [];
 
   for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
@@ -222,7 +236,7 @@ export async function extractPathB(pdfBytes: Uint8Array): Promise<PathBClaim[]> 
 
     let pageText = text;
     if (text.length < 30) {
-      pageText = await ocrPage(pdfBytes, pageNumber);
+      pageText = await ocrPage(fileBytes, pageNumber);
     }
 
     pages.push({ page: pageNumber, text: pageText });

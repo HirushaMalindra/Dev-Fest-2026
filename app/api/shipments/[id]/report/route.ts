@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerContext } from "../../../../../src/lib/db/server";
+import { getRequestErrorStatus, getServerContext } from "../../../../../src/lib/db/server";
 import { exportReport } from "../../../../../src/lib/report/export";
 import { evaluateGates } from "../../../../../src/lib/rules/gates";
 
@@ -55,6 +55,7 @@ export async function GET(
         .from("audit_events")
         .select("*")
         .eq("organisation_id", context.organisationId)
+        .eq("shipment_id", id)
         .order("created_at", { ascending: false })
         .limit(50),
     ]);
@@ -108,6 +109,6 @@ export async function GET(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }

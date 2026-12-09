@@ -9,7 +9,7 @@ Prepared by W.D. Hirusha Malindra Perera | 8 December 2026
 ## 1. How to use this guide
 
 - The prompts are tool-neutral: use them in Claude Code, Cursor, Gemini CLI, Google AI Studio Build or any coding assistant.
-- **Order matters.** Each step depends on the one before. Do not skip Step 2 (synthetic data) or Step 7 (rules): they are the heart of the demo and the evaluation.
+- **Order matters.** Each step depends on the one before. Do not skip Step 2 (synthetic data) or Step 7 (rules): they are the heart of the prototype and the evaluation.
 - **Loop for every step:** paste the prompt, run the tests or the app, fix problems with the prompts in section 6, commit to git, then move on.
 - Review what the assistant writes. Vibe coding is fast but it makes quiet mistakes, especially in the rule engine, so read every rule and test.
 - Never paste real exporter documents into any model. Use synthetic packs only.
@@ -265,7 +265,7 @@ Acceptance: running the workflow on a synthetic pack gives the same issues as th
 
 ```text
 Read PROJECT_BRIEF.md first. Build eval/run_eval.ts, run with npm run eval.
-For every pack in synthetic/out/manifest.json: process it with the real pipeline (use the ai_cache so reruns are free), then compare with ground truth.
+For every pack in synthetic/out/manifest.json: process it with the real pipeline, with useCache off, then compare with ground truth. Report the hold-out set separately and never tune prompts, rules or tolerances against it.
 Report as a markdown table and CSV:
 1. Field extraction accuracy: exact match against ground truth, by fact and by path (A, B, merged).
 2. Mismatch detection: planted errors found divided by total planted (recall), per error type.
@@ -276,24 +276,24 @@ Print every miss and every false alert with pack id, rule and values so I can in
 Acceptance: the script runs end to end and produces a results table I can paste into the pitch.
 ```
 
-Then tune tolerances and normalisation, not the ground truth, and rerun.
+Tune tolerances and normalisation only on the main set, never on hold-out results.
 
-### Step 15: Demo hardening
+### Step 15: Prototype readiness
 
 ```text
-Read PROJECT_BRIEF.md first. Prepare the demo.
-1. A seed script that creates 3 ready-to-demo shipments from synthetic packs: one clean, one with a package-count mismatch, one with a disputed weight, with all AI results already cached so the demo works without the live API.
-2. A visible timer and step counter component on the review screen for the timed manual versus assisted comparison.
-3. A 'Demo mode' toggle that uses cached results only and shows a small badge.
-4. Friendly error states for API rate limits (show that cached results are being used).
-5. Remove all console logs of document content.
-Acceptance: with the network off, the demo shipments load and the full flow works in demo mode.
+Read PROJECT_BRIEF.md first. Do not add a mode or change processing behavior.
+1. Seed exactly 3 empty shipment starters with buyer, product, quantity and destination only. Do not seed documents, claims, checks, issues, explanations or emails.
+2. Add a visible timer and successful-action counter on Review. Keep study measurements in client state only.
+3. Replace the starter README with exact setup, test, evaluation and cache-off instructions; identify Google AI products and actual usage, and state limitations honestly.
+4. Remove obsolete offline-result shortcuts and stale demo-only commands or instructions.
+5. Add npm run verify for automated tests, separate main/hold-out evaluation and cache-off confirmation.
+Acceptance: a judge can configure the app, process a newly uploaded document through the live pipeline, run tests/evaluation and see an honest pass/fail summary.
 ```
 
 ### Step 16: README and submission assets
 
 ```text
-Read PROJECT_BRIEF.md first. Write README.md for judges: project name and one-line pitch, track, the problem in 3 sentences, how it works (the 12-step flow), Google AI products used and exactly how (Gemini API, Google AI Studio for prompt design, ADK orchestration, Gemma if used, Gemini Embeddings if used, Vertex AI production path), architecture diagram as a Mermaid block, setup in under 10 commands, how to run tests and eval, evaluation results table, limitations (synthetic data, one category, not customs advice), and responsible AI safeguards. Be accurate: only describe features that exist in the code.
+Read PROJECT_BRIEF.md first. Keep README instructions aligned with the running code: setup in under 10 commands, the live document flow, which Google AI products the code actually uses, tests and cache-off evaluation, measured main and hold-out results in separate tables, limitations (synthetic data, one category, free-tier limits, not customs advice) and safeguards. Do not claim integrations or capabilities that are not active in the code.
 ```
 
 ## 5. Prompts used inside the app
@@ -364,6 +364,6 @@ Explain this error in simple terms, show the smallest fix, and tell me how to co
 - [ ] npm run eval produces recall, false alerts, accuracy and time per document, with every miss listed.
 - [ ] A timed manual versus assisted comparison exists for 2 to 3 people on the same packs.
 - [ ] No screen, report or prompt says customs approved, compliant or guaranteed.
-- [ ] Demo mode works offline with cached results; the 3-minute video is recorded.
+- [ ] The unseen-pack live flow, corrected-version diff, failed extraction/retry/manual entry, and report were verified; record any checks that could not be run.
 - [ ] README is accurate, lists the Google AI products used, and states the limitations honestly.
 - [ ] The model ID, free tier limits and data terms were re-checked before submission.

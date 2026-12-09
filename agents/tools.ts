@@ -1,7 +1,6 @@
 import { FunctionTool, type Context } from "@google/adk";
 import { z } from "zod/v4";
 import { draftEmail } from "../src/lib/ai/explain";
-import { extractDocument, extractionToClaims } from "../src/lib/ai/gemini";
 import type { DiscrepancyRecord } from "../src/lib/rules/route";
 
 export class OrganisationAccessError extends Error {
@@ -29,36 +28,6 @@ export function assertOrganisationAccess(
 
   return trimmed;
 }
-
-export const extractDocumentTool = new FunctionTool({
-  name: "extract_document",
-  description:
-    "Extracts structured trade document fields from a base64-encoded PDF for the authorised organisation.",
-  parameters: z.object({
-    organisation_id: z.string().describe("Organisation UUID owning the document."),
-    document_id: z.string().describe("Document ID."),
-    pdf_base64: z.string().describe("Base64-encoded PDF bytes."),
-    mime_type: z.string().default("application/pdf").describe("MIME type of the document."),
-  }),
-  execute: async ({ organisation_id, document_id, pdf_base64, mime_type }, toolContext) => {
-    assertOrganisationAccess(organisation_id, toolContext);
-    const bytes = Buffer.from(pdf_base64, "base64");
-    const outcome = await extractDocument(bytes, mime_type);
-    if (outcome.status === "failed") {
-      return { status: "failed", error: outcome.error, document_id };
-    }
-    const claims = extractionToClaims(outcome.data, outcome.model_id, {
-      organisation_id,
-      document_id,
-    });
-    return {
-      status: "ok",
-      document_id,
-      document_type: outcome.data.document_type,
-      claims,
-    };
-  },
-});
 
 const discrepancyRecordSchema = z.object({
   rule: z.string(),
@@ -121,7 +90,7 @@ export const createReviewTaskTool = new FunctionTool({
   },
 });
 
-export const EXTRACTION_ALLOWED_TOOLS = ["extract_document"] as const;
+export const EXTRACTION_ALLOWED_TOOLS = [] as const;
 export const EXPLAINER_ALLOWED_TOOLS = [
   "draft_clarification_email",
   "create_review_task",

@@ -90,9 +90,38 @@ describe("mergeClaims", () => {
       expect(c.singleReader).toBe(true);
     }
   });
+
+  it("marks every Path B claim single-reader when Path A has failed", () => {
+    const onlyB = makeClaim({
+      fact: "net_weight_kg",
+      path: "B",
+      model_id: null,
+      value: 1000,
+      unit: "kg",
+    });
+
+    expect(mergeClaims([], [onlyB])).toMatchObject([
+      { fact: "net_weight_kg", path: "B", singleReader: true, status: "proposed" },
+    ]);
+  });
 });
 
 describe("canonicalValue", () => {
+  it("uses a confirmed Path M claim as canonical", () => {
+    const manual = makeClaim({
+      path: "M",
+      status: "confirmed",
+      fact: "quantity",
+      value: 1250,
+    });
+
+    expect(canonicalValue("quantity", [manual], RANKING)).toMatchObject({
+      value: 1250,
+      reason: "confirmed",
+      claim: manual,
+    });
+  });
+
   it("prefers person-confirmed or corrected claims over all other claims", () => {
     const invoiceAgreed = makeClaim({
       document_id: "doc-inv",

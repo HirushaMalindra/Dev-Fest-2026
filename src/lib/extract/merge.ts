@@ -28,6 +28,7 @@ export interface LedgerClaim {
   status: ClaimStatus;
   confirmed_by?: string | null;
   singleReader?: boolean;
+  cache_hit?: boolean;
 }
 
 export interface CanonicalValueResult {

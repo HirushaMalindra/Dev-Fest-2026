@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { parsePathBText } from "../src/lib/extract/pathB";
+import { extractPathB, parsePathBText } from "../src/lib/extract/pathB";
 
 const fixture = (name: string) => fs.readFileSync(path.join(__dirname, "fixtures", name), "utf8");
 
@@ -40,4 +40,10 @@ describe("Path B deterministic parsers", () => {
     expect(claims.quantity).toBeUndefined();
     expect(claims.net_weight_kg).toBeUndefined();
   });
+
+  it("reads a synthetic scanned PNG directly with Tesseract", async () => {
+    const image = fs.readFileSync(path.join(process.cwd(), "synthetic", "out", "scanned-invoice.png"));
+    const claims = await extractPathB(image, "image/png");
+    expect(claims.find((claim) => claim.fact === "invoice_number")?.value).toBe("SL-EXP-2026-1001");
+  }, 60000);
 });

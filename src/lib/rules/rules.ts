@@ -1,4 +1,5 @@
 import tolerances from "../../../config/tolerances.json";
+import { getRequiredDocumentTypes, normalizeDocumentType } from "../checklist";
 import {
   nameSimilarity,
   normaliseName,
@@ -210,8 +211,8 @@ const rules: Rule[] = [
     facts: ["documents"],
     severity: "critical",
     comparator: (context) => {
-      const required = context.requiredDocuments ?? ["commercial_invoice", "packing_list", "bill_of_lading"];
-      const present = new Set(context.presentDocuments ?? []);
+      const required = (context.requiredDocuments ?? getRequiredDocumentTypes()).map(normalizeDocumentType);
+      const present = new Set((context.presentDocuments ?? []).map(normalizeDocumentType));
       const missing = required.filter((document) => !present.has(document));
       return result(missing.length === 0 ? "pass" : "fail", "critical", { required, present: [...present], missing });
     },

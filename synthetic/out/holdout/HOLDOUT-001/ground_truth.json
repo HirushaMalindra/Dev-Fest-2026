@@ -1,0 +1,53 @@
+{
+  "pack_id": "HOLDOUT-001",
+  "invoice_number": "SL-EXP-2026-2001",
+  "buyer_name": "Tate-Padilla GmbH",
+  "buyer_address": "495 Kayla Vista Apt. 333, New York, USA",
+  "exporter_name": "Highland Estate Teas (Pvt) Ltd",
+  "exporter_address": "Highland Estate Teas (Pvt) Ltd, 75 Peradeniya Road, Kandy, Sri Lanka",
+  "product_description": "Ceylon Tea Assortment (Bulk & Loose Leaf)",
+  "quantity": 2798,
+  "quantity_unit": "kg",
+  "package_count": 112,
+  "net_weight_kg": 2798.0,
+  "gross_weight_kg": 2966.0,
+  "currency": "USD",
+  "total_value": 26353.01,
+  "line_items": [
+    {
+      "description": "Ceylon Earl Grey Loose Leaf (Tea-Cat-C)",
+      "quantity": 988,
+      "unit": "kg",
+      "unit_price": 5.28,
+      "line_total": 5216.64
+    },
+    {
+      "description": "Ceylon Silver Tips White Tea (Tea-Cat-E)",
+      "quantity": 961,
+      "unit": "kg",
+      "unit_price": 17.54,
+      "line_total": 16855.94
+    },
+    {
+      "description": "Ceylon Cinnamon Spiced Tea (Tea-Cat-D)",
+      "quantity": 396,
+      "unit": "kg",
+      "unit_price": 5.65,
+      "line_total": 2237.4
+    },
+    {
+      "description": "Ceylon Black Tea BOPF Grade (Tea-Cat-A)",
+      "quantity": 453,
+      "unit": "kg",
+      "unit_price": 4.51,
+      "line_total": 2043.03
+    }
+  ],
+  "invoice_date": "2026-10-27",
+  "ship_date": "2026-11-06",
+  "incoterm": "EXW",
+  "transport_mode": "Sea Freight",
+  "port_of_loading": "Colombo, Sri Lanka",
+  "port_of_discharge": "New York, USA",
+  "planted_errors": []
+}

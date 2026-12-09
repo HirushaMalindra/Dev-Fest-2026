@@ -26,6 +26,25 @@ $$;
 revoke execute on function public.current_organisation_ids() from public;
 grant execute on function public.current_organisation_ids() to authenticated;
 
+create or replace function public.current_user_has_role(target_organisation_id uuid, allowed_roles text[])
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.user_id = auth.uid()
+      and p.organisation_id = target_organisation_id
+      and p.role = any(allowed_roles)
+  );
+$$;
+
+revoke execute on function public.current_user_has_role(uuid, text[]) from public;
+grant execute on function public.current_user_has_role(uuid, text[]) to authenticated;
+
 create table if not exists public.organisations (
   id uuid primary key default gen_random_uuid(),
   organisation_id uuid not null unique references public.organisations(id) deferrable initially deferred,
@@ -48,11 +67,24 @@ create table if not exists public.shipments (
   id uuid primary key default gen_random_uuid(),
   organisation_id uuid not null references public.organisations(id) on delete cascade,
   shipment_reference text,
+  product_description text,
+  quantity numeric,
+  currency text,
+  incoterm text,
+  transport_mode text,
   status text not null default 'draft',
   created_by uuid references auth.users(id),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table public.shipments add column if not exists product_description text;
+alter table public.shipments add column if not exists quantity numeric;
+alter table public.shipments add column if not exists currency text;
+alter table public.shipments add column if not exists incoterm text;
+alter table public.shipments add column if not exists transport_mode text;
+alter table public.shipments drop constraint if exists shipments_quantity_positive;
+alter table public.shipments add constraint shipments_quantity_positive
+  check (quantity is null or quantity > 0);
 
 create table if not exists public.shipment_parties (
   id uuid primary key default gen_random_uuid(),
@@ -71,18 +103,91 @@ create table if not exists public.documents (
   organisation_id uuid not null references public.organisations(id) on delete cascade,
   shipment_id uuid not null references public.shipments(id) on delete cascade,
   storage_path text not null,
+  mime_type text not null default 'application/pdf' check (mime_type in ('application/pdf', 'image/jpeg', 'image/png')),
   doc_type text not null,
   version integer not null default 1,
   superseded boolean not null default false,
   page_count integer,
   sha256 text,
-  processing_status text not null default 'uploaded' check (processing_status in ('uploaded', 'reading', 'ready', 'failed')),
+  processing_status text not null default 'queued' check (processing_status in ('queued', 'reading', 'ready', 'failed')),
   processing_error text,
+  attempt_count integer not null default 0 check (attempt_count >= 0),
   created_by uuid references auth.users(id),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (organisation_id, sha256, doc_type)
 );
+
+alter table public.documents drop constraint if exists documents_processing_status_check;
+update public.documents set processing_status = 'queued' where processing_status = 'uploaded';
+alter table public.documents add constraint documents_processing_status_check
+  check (processing_status in ('queued', 'reading', 'ready', 'failed'));
+alter table public.documents add column if not exists attempt_count integer not null default 0;
+alter table public.documents add column if not exists mime_type text not null default 'application/pdf';
+alter table public.documents drop constraint if exists documents_mime_type_check;
+alter table public.documents add constraint documents_mime_type_check
+  check (mime_type in ('application/pdf', 'image/jpeg', 'image/png'));
+alter table public.documents drop constraint if exists documents_attempt_count_nonnegative;
+alter table public.documents add constraint documents_attempt_count_nonnegative check (attempt_count >= 0);
+
+create or replace function public.create_document_version(
+  p_organisation_id uuid,
+  p_shipment_id uuid,
+  p_previous_document_id uuid,
+  p_storage_path text,
+  p_sha256 text,
+  p_mime_type text,
+  p_created_by uuid
+)
+returns public.documents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  previous_document public.documents;
+  new_document public.documents;
+begin
+  if coalesce(auth.role(), '') <> 'service_role'
+    and (auth.uid() is null
+      or auth.uid() <> p_created_by
+      or not public.current_user_has_role(p_organisation_id, array['owner', 'documentation'])) then
+    raise exception 'User is not allowed to create a document version';
+  end if;
+
+  select * into previous_document
+  from public.documents
+  where id = p_previous_document_id
+    and organisation_id = p_organisation_id
+    and shipment_id = p_shipment_id
+  for update;
+
+  if not found or previous_document.superseded then
+    raise exception 'Current document version not found';
+  end if;
+
+  update public.documents set superseded = true where id = previous_document.id;
+
+  insert into public.documents (
+    organisation_id, shipment_id, storage_path, doc_type, version,
+    mime_type, superseded, sha256, processing_status, attempt_count, created_by
+  )
+  values (
+    p_organisation_id, p_shipment_id, p_storage_path, previous_document.doc_type,
+    previous_document.version + 1, p_mime_type, false, p_sha256, 'queued', 0, p_created_by
+  )
+  returning * into new_document;
+
+  return new_document;
+end;
+$$;
+
+revoke all on function public.create_document_version(uuid, uuid, uuid, text, text, text, uuid)
+  from public, anon, authenticated;
+grant execute on function public.create_document_version(uuid, uuid, uuid, text, text, text, uuid)
+  to authenticated;
+grant execute on function public.create_document_version(uuid, uuid, uuid, text, text, text, uuid)
+  to service_role;
 
 create table if not exists public.claims (
   id uuid primary key default gen_random_uuid(),
@@ -98,6 +203,8 @@ create table if not exists public.claims (
   confidence numeric(5,4),
   path text not null check (path in ('A', 'B', 'M')),
   model_id text,
+  cache_hit boolean not null default false,
+  single_reader boolean not null default false,
   status text not null default 'proposed' check (status in ('proposed', 'agreed', 'disputed', 'confirmed', 'corrected')),
   confirmed_by uuid references auth.users(id),
   created_at timestamptz not null default now(),
@@ -105,10 +212,22 @@ create table if not exists public.claims (
   unique (document_id, fact, path)
 );
 
+create table if not exists public.check_runs (
+  run_id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid not null references public.shipments(id) on delete cascade,
+  status text not null check (status in ('running', 'completed', 'failed')),
+  check_count integer not null default 0,
+  issue_count integer not null default 0,
+  created_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+
 create table if not exists public.checks (
   id uuid primary key default gen_random_uuid(),
   organisation_id uuid not null references public.organisations(id) on delete cascade,
   shipment_id uuid not null references public.shipments(id) on delete cascade,
+  run_id uuid not null references public.check_runs(run_id) on delete cascade,
   claim_id uuid references public.claims(id) on delete set null,
   fact text not null,
   result text not null check (result in ('pass', 'fail', 'na', 'waived')),
@@ -119,6 +238,39 @@ create table if not exists public.checks (
   updated_at timestamptz not null default now()
 );
 
+alter table public.checks add column if not exists run_id uuid;
+do $$
+declare
+  legacy_run record;
+  generated_run_id uuid;
+begin
+  for legacy_run in
+    select distinct organisation_id, shipment_id
+    from public.checks
+    where run_id is null
+  loop
+    insert into public.check_runs (
+      organisation_id, shipment_id, status, check_count, issue_count, completed_at
+    )
+    select legacy_run.organisation_id, legacy_run.shipment_id, 'completed', count(*), 0, now()
+    from public.checks
+    where organisation_id = legacy_run.organisation_id
+      and shipment_id = legacy_run.shipment_id
+    returning run_id into generated_run_id;
+
+    update public.checks
+    set run_id = generated_run_id
+    where organisation_id = legacy_run.organisation_id
+      and shipment_id = legacy_run.shipment_id
+      and run_id is null;
+  end loop;
+end;
+$$;
+alter table public.checks alter column run_id set not null;
+alter table public.checks drop constraint if exists checks_run_id_fkey;
+alter table public.checks add constraint checks_run_id_fkey
+  foreign key (run_id) references public.check_runs(run_id) on delete cascade;
+
 create table if not exists public.issues (
   id uuid primary key default gen_random_uuid(),
   organisation_id uuid not null references public.organisations(id) on delete cascade,
@@ -127,6 +279,7 @@ create table if not exists public.issues (
   status text not null default 'open' check (status in ('open', 'assigned', 'awaiting_reply', 'fixed', 'closed', 'waived')),
   suggested_fix_document text,
   explanation text,
+  cache_hit boolean not null default false,
   owner uuid references auth.users(id),
   due_at timestamptz,
   created_at timestamptz not null default now(),
@@ -160,14 +313,41 @@ create table if not exists public.approvals (
 create table if not exists public.audit_events (
   id uuid primary key default gen_random_uuid(),
   organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid references public.shipments(id) on delete cascade,
   actor uuid references auth.users(id),
   action text not null,
   entity text not null,
   entity_id uuid,
   before jsonb,
   after jsonb,
+  cache_hit boolean,
   created_at timestamptz not null default now()
 );
+
+alter table public.claims add column if not exists cache_hit boolean not null default false;
+alter table public.claims add column if not exists single_reader boolean not null default false;
+alter table public.issues add column if not exists cache_hit boolean not null default false;
+alter table public.audit_events add column if not exists cache_hit boolean;
+alter table public.audit_events add column if not exists shipment_id uuid references public.shipments(id) on delete cascade;
+
+update public.audit_events a
+set shipment_id = a.entity_id
+where a.shipment_id is null and a.entity = 'shipments';
+update public.audit_events a set shipment_id = d.shipment_id
+from public.documents d
+where a.shipment_id is null and a.entity = 'documents' and a.entity_id = d.id;
+update public.audit_events a set shipment_id = c.shipment_id
+from public.claims c
+where a.shipment_id is null and a.entity = 'claims' and a.entity_id = c.id;
+update public.audit_events a set shipment_id = i.shipment_id
+from public.issues i
+where a.shipment_id is null and a.entity = 'issues' and a.entity_id = i.id;
+update public.audit_events a set shipment_id = c.shipment_id
+from public.checks c
+where a.shipment_id is null and a.entity = 'checks' and a.entity_id = c.id;
+update public.audit_events a set shipment_id = r.shipment_id
+from public.check_runs r
+where a.shipment_id is null and a.entity = 'check_runs' and a.entity_id = r.run_id;
 
 create table if not exists public.ai_cache (
   id uuid primary key default gen_random_uuid(),
@@ -180,11 +360,14 @@ create table if not exists public.ai_cache (
 );
 
 create index if not exists idx_profiles_user_org on public.profiles(user_id, organisation_id);
+create index if not exists idx_audit_events_shipment_created on public.audit_events(shipment_id, created_at desc);
 create index if not exists idx_shipments_org on public.shipments(organisation_id);
 create index if not exists idx_documents_shipment on public.documents(shipment_id);
 create index if not exists idx_documents_sha256 on public.documents(sha256);
 create index if not exists idx_claims_shipment_fact on public.claims(shipment_id, fact);
 create index if not exists idx_checks_shipment on public.checks(shipment_id);
+create index if not exists idx_checks_run on public.checks(run_id, rule_code);
+create index if not exists idx_check_runs_shipment on public.check_runs(shipment_id, created_at desc);
 create index if not exists idx_issues_shipment_status on public.issues(shipment_id, status);
 create index if not exists idx_tasks_issue on public.tasks(issue_id);
 create index if not exists idx_audit_events_org_created on public.audit_events(organisation_id, created_at desc);
@@ -218,6 +401,7 @@ alter table public.shipments enable row level security;
 alter table public.shipment_parties enable row level security;
 alter table public.documents enable row level security;
 alter table public.claims enable row level security;
+alter table public.check_runs enable row level security;
 alter table public.checks enable row level security;
 alter table public.issues enable row level security;
 alter table public.tasks enable row level security;
@@ -225,47 +409,91 @@ alter table public.approvals enable row level security;
 alter table public.audit_events enable row level security;
 alter table public.ai_cache enable row level security;
 
+drop policy if exists organisations_select on public.organisations;
+drop policy if exists organisations_update on public.organisations;
 create policy organisations_select on public.organisations for select to authenticated
   using (id in (select organisation_id from public.current_organisation_ids()));
 create policy organisations_update on public.organisations for update to authenticated
-  using (id in (select organisation_id from public.current_organisation_ids()));
+  using (public.current_user_has_role(id, array['owner']))
+  with check (public.current_user_has_role(id, array['owner']));
 
+drop policy if exists profiles_select on public.profiles;
+drop policy if exists profiles_insert on public.profiles;
+drop policy if exists profiles_update on public.profiles;
 create policy profiles_select on public.profiles for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
-create policy profiles_insert on public.profiles for insert to authenticated
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
-create policy profiles_update on public.profiles for update to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (user_id = auth.uid());
 
-create policy shipments_all on public.shipments for all to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
-create policy shipment_parties_all on public.shipment_parties for all to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
-create policy documents_all on public.documents for all to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
-create policy claims_all on public.claims for all to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
-create policy checks_all on public.checks for all to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
-create policy issues_all on public.issues for all to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
-create policy tasks_all on public.tasks for all to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
-create policy approvals_all on public.approvals for all to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+drop policy if exists shipments_all on public.shipments;
+drop policy if exists shipment_parties_all on public.shipment_parties;
+drop policy if exists documents_all on public.documents;
+drop policy if exists claims_all on public.claims;
+drop policy if exists check_runs_all on public.check_runs;
+drop policy if exists checks_all on public.checks;
+drop policy if exists issues_all on public.issues;
+drop policy if exists tasks_all on public.tasks;
+drop policy if exists approvals_all on public.approvals;
+drop policy if exists shipments_select on public.shipments;
+drop policy if exists shipment_parties_select on public.shipment_parties;
+drop policy if exists documents_select on public.documents;
+drop policy if exists claims_select on public.claims;
+drop policy if exists check_runs_select on public.check_runs;
+drop policy if exists checks_select on public.checks;
+drop policy if exists issues_select on public.issues;
+drop policy if exists tasks_select on public.tasks;
+drop policy if exists approvals_select on public.approvals;
+create policy shipments_select on public.shipments for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy shipments_write on public.shipments for all to authenticated
+  using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
+  with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
+create policy shipment_parties_select on public.shipment_parties for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy shipment_parties_write on public.shipment_parties for all to authenticated
+  using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
+  with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
+create policy documents_select on public.documents for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy documents_write on public.documents for all to authenticated
+  using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
+  with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
+create policy claims_select on public.claims for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy claims_write on public.claims for all to authenticated
+  using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
+  with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
+create policy check_runs_select on public.check_runs for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy check_runs_write on public.check_runs for all to authenticated
+  using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
+  with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
+create policy checks_select on public.checks for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy checks_write on public.checks for all to authenticated
+  using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
+  with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
+create policy issues_select on public.issues for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy issues_write on public.issues for all to authenticated
+  using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
+  with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
+create policy tasks_select on public.tasks for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy tasks_write on public.tasks for all to authenticated
+  using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
+  with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
+create policy approvals_select on public.approvals for select to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy approvals_write on public.approvals for all to authenticated
+  using (public.current_user_has_role(organisation_id, array['owner']))
+  with check (public.current_user_has_role(organisation_id, array['owner']));
+drop policy if exists audit_select on public.audit_events;
+drop policy if exists audit_insert on public.audit_events;
 create policy audit_select on public.audit_events for select to authenticated
   using (organisation_id in (select organisation_id from public.current_organisation_ids()));
 create policy audit_insert on public.audit_events for insert to authenticated
-  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
 
+drop policy if exists ai_cache_service_only on public.ai_cache;
 create policy ai_cache_service_only on public.ai_cache for all to service_role
   using (true)
   with check (true);
@@ -280,6 +508,40 @@ begin
 end;
 $$;
 
+create or replace function public.set_audit_event_shipment_id()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.shipment_id is not null then
+    return new;
+  end if;
+
+  if new.entity = 'shipments' then
+    new.shipment_id := new.entity_id;
+  elsif new.entity = 'documents' then
+    select shipment_id into new.shipment_id from public.documents where id = new.entity_id;
+  elsif new.entity = 'claims' then
+    select shipment_id into new.shipment_id from public.claims where id = new.entity_id;
+  elsif new.entity = 'issues' then
+    select shipment_id into new.shipment_id from public.issues where id = new.entity_id;
+  elsif new.entity = 'checks' then
+    select shipment_id into new.shipment_id from public.checks where id = new.entity_id;
+  elsif new.entity = 'check_runs' then
+    select shipment_id into new.shipment_id from public.check_runs where run_id = new.entity_id;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists audit_events_set_shipment_id on public.audit_events;
+drop trigger if exists audit_events_append_only_update on public.audit_events;
+drop trigger if exists audit_events_append_only_delete on public.audit_events;
+create trigger audit_events_set_shipment_id before insert on public.audit_events
+  for each row execute function public.set_audit_event_shipment_id();
 create trigger audit_events_append_only_update before update on public.audit_events for each row execute function public.prevent_audit_mutation();
 create trigger audit_events_append_only_delete before delete on public.audit_events for each row execute function public.prevent_audit_mutation();
 
@@ -287,30 +549,38 @@ insert into storage.buckets (id, name, public)
 values ('documents', 'documents', false)
 on conflict (id) do update set public = excluded.public;
 
+drop policy if exists documents_storage_select on storage.objects;
 create policy documents_storage_select on storage.objects for select to authenticated
 using (
   bucket_id = 'documents'
   and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
 );
 
+drop policy if exists documents_storage_insert on storage.objects;
+drop policy if exists documents_storage_update on storage.objects;
+drop policy if exists documents_storage_delete on storage.objects;
 create policy documents_storage_insert on storage.objects for insert to authenticated
 with check (
   bucket_id = 'documents'
   and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+  and public.current_user_has_role(split_part(name, '/', 1)::uuid, array['owner', 'documentation'])
 );
 
 create policy documents_storage_update on storage.objects for update to authenticated
 using (
   bucket_id = 'documents'
   and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+  and public.current_user_has_role(split_part(name, '/', 1)::uuid, array['owner', 'documentation'])
 )
 with check (
   bucket_id = 'documents'
   and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+  and public.current_user_has_role(split_part(name, '/', 1)::uuid, array['owner', 'documentation'])
 );
 
 create policy documents_storage_delete on storage.objects for delete to authenticated
 using (
   bucket_id = 'documents'
   and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+  and public.current_user_has_role(split_part(name, '/', 1)::uuid, array['owner', 'documentation'])
 );
