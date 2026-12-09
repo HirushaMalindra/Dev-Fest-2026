@@ -31,7 +31,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const { data: updated, error: updateError } = await context.supabase.from("issues").update({ status: "awaiting_reply", updated_at: new Date().toISOString() }).eq("id", id).eq("organisation_id", context.organisationId).select("*").single();
     if (updateError) throw new Error(updateError.message);
 
-    await context.supabase.from("audit_events").insert({ organisation_id: context.organisationId, actor: context.userId, action: "issue.email_drafted", entity: "issues", entity_id: id, before: issue, after: { ...updated, email_draft: outcome.data } });
+    const { error: auditError } = await context.supabase.from("audit_events").insert({
+      organisation_id: context.organisationId,
+      actor: context.userId,
+      action: "issue.email_drafted",
+      entity: "issues",
+      entity_id: id,
+      before: issue,
+      after: { ...updated, email_draft: outcome.data },
+      cache_hit: outcome.cached,
+    });
+    if (auditError) throw new Error(auditError.message);
     return NextResponse.json({ email: outcome.data, issue: updated });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 });

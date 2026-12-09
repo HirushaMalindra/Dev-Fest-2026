@@ -43,7 +43,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .single();
     if (updateError) throw new Error(updateError.message);
 
-    await context.supabase.from("audit_events").insert({
+    const { error: auditError } = await context.supabase.from("audit_events").insert({
       organisation_id: context.organisationId,
       actor: context.userId,
       action: "issue.email_drafted",
@@ -51,7 +51,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       entity_id: id,
       before: issue,
       after: { ...updated, email_draft: outcome.data },
+      cache_hit: outcome.cached,
     });
+    if (auditError) throw new Error(auditError.message);
 
     return NextResponse.json({ email: outcome.data, issue: updated });
   } catch (error) {

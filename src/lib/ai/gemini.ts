@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
 import { createClient } from "@supabase/supabase-js";
-import { getModelConfig } from "../config";
+import { getModelConfig, isCacheEnabled } from "../config";
 import {
   extractionResultSchema,
   getExtractionJsonSchema,
@@ -36,6 +36,10 @@ export interface ExtractDocumentOptions {
 }
 
 export function createSupabaseCacheAdapter<T = unknown>(): AiCacheAdapter<T> | null {
+  if (!isCacheEnabled()) {
+    return null;
+  }
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!url || !serviceKey) {
@@ -56,13 +60,16 @@ export function createSupabaseCacheAdapter<T = unknown>(): AiCacheAdapter<T> | n
         .eq("model_id", modelId)
         .maybeSingle();
 
-      if (error || !data) {
+      if (error) {
+        throw new Error(`AI cache lookup failed: ${error.message}`);
+      }
+      if (!data) {
         return null;
       }
       return data.response;
     },
     async set(fileSha256, kind, modelId, response) {
-      await supabase.from("ai_cache").upsert(
+      const { error } = await supabase.from("ai_cache").upsert(
         {
           file_sha256: fileSha256,
           kind,
@@ -71,6 +78,9 @@ export function createSupabaseCacheAdapter<T = unknown>(): AiCacheAdapter<T> | n
         },
         { onConflict: "file_sha256,kind,model_id" },
       );
+      if (error) {
+        throw new Error(`AI cache write failed: ${error.message}`);
+      }
     },
   };
 }
@@ -286,6 +296,7 @@ export async function extractDocument(
     error: repairCheck.error,
     model_id: modelId,
     file_sha256: fileSha256,
+    cached: false,
   };
 }
 

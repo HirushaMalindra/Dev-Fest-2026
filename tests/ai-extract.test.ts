@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { extractDocument, extractionToClaims, type AiCacheAdapter } from "../src/lib/ai/gemini";
 import { getExtractionJsonSchema, type ExtractionResult } from "../src/lib/ai/schemas";
+import { isCacheEnabled } from "../src/lib/config";
 
 const SAMPLE_RESULT: ExtractionResult = {
   document_type: "invoice",
@@ -40,6 +41,10 @@ function makeMemoryCache(): AiCacheAdapter & { store: Map<string, unknown> } {
 }
 
 describe("Path A Gemini extraction", () => {
+  it("keeps persistent caching disabled by default", () => {
+    expect(isCacheEnabled()).toBe(false);
+  });
+
   it("generates a JSON schema from the zod extraction schema", () => {
     const schema = getExtractionJsonSchema() as Record<string, unknown>;
     expect(schema).toHaveProperty("type", "object");

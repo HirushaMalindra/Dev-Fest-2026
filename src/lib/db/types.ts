@@ -102,6 +102,7 @@ export const claimSchema = z.object({
   confidence: z.number().min(0).max(1).nullable().optional(),
   path: claimPathSchema,
   model_id: z.string().nullable().optional(),
+  cache_hit: z.boolean().default(false),
   status: claimStatusSchema,
   confirmed_by: z.string().uuid().nullable().optional(),
   created_at: z.string(),
@@ -130,6 +131,7 @@ export const issueSchema = z.object({
   status: issueStatusSchema,
   suggested_fix_document: z.string().nullable().optional(),
   explanation: z.string().nullable().optional(),
+  cache_hit: z.boolean().default(false),
   owner: z.string().uuid().nullable().optional(),
   due_at: z.string().nullable().optional(),
   created_at: z.string(),
@@ -169,6 +171,7 @@ export const auditEventSchema = z.object({
   entity_id: z.string().uuid().nullable().optional(),
   before: z.unknown().nullable().optional(),
   after: z.unknown().nullable().optional(),
+  cache_hit: z.boolean().nullable().optional(),
   created_at: z.string(),
 });
 

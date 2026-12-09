@@ -42,6 +42,7 @@ export type AiRecordOutcome<T> =
       error: string;
       model_id: string;
       record_hash: string;
+      cached: false;
     };
 
 export interface ExplainOptions<T = unknown> {
@@ -261,6 +262,7 @@ async function runRecordPrompt<T>(params: {
       error: retryValidated.error,
       model_id: modelId,
       record_hash: recordHash,
+      cached: false,
     };
   }
 
@@ -277,6 +279,7 @@ async function runRecordPrompt<T>(params: {
       error: retryError,
       model_id: modelId,
       record_hash: recordHash,
+      cached: false,
     };
   }
 

@@ -98,6 +98,7 @@ create table if not exists public.claims (
   confidence numeric(5,4),
   path text not null check (path in ('A', 'B', 'M')),
   model_id text,
+  cache_hit boolean not null default false,
   status text not null default 'proposed' check (status in ('proposed', 'agreed', 'disputed', 'confirmed', 'corrected')),
   confirmed_by uuid references auth.users(id),
   created_at timestamptz not null default now(),
@@ -127,6 +128,7 @@ create table if not exists public.issues (
   status text not null default 'open' check (status in ('open', 'assigned', 'awaiting_reply', 'fixed', 'closed', 'waived')),
   suggested_fix_document text,
   explanation text,
+  cache_hit boolean not null default false,
   owner uuid references auth.users(id),
   due_at timestamptz,
   created_at timestamptz not null default now(),
@@ -166,8 +168,13 @@ create table if not exists public.audit_events (
   entity_id uuid,
   before jsonb,
   after jsonb,
+  cache_hit boolean,
   created_at timestamptz not null default now()
 );
+
+alter table public.claims add column if not exists cache_hit boolean not null default false;
+alter table public.issues add column if not exists cache_hit boolean not null default false;
+alter table public.audit_events add column if not exists cache_hit boolean;
 
 create table if not exists public.ai_cache (
   id uuid primary key default gen_random_uuid(),

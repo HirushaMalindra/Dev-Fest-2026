@@ -78,12 +78,15 @@ export async function processDocument(
       path: "B",
       model_id: null,
       status: "proposed",
+      cache_hit: false,
     }));
 
     let claimsA: LedgerClaim[] = [];
+    let extractionCacheHit = false;
     if (hasGeminiModel()) {
       const outcome = await extractDocument(bytes, "application/pdf");
       if (outcome.status === "ok") {
+        extractionCacheHit = outcome.cached;
         claimsA = extractionToClaims(outcome.data, outcome.model_id, {
           shipment_id: document.shipment_id,
           document_id: document.id,
@@ -91,6 +94,7 @@ export async function processDocument(
         }).map((claim) => ({
           ...claim,
           document_type: document.doc_type,
+          cache_hit: outcome.cached,
         }));
       }
     }
@@ -109,6 +113,7 @@ export async function processDocument(
       confidence: claim.confidence,
       path: claim.path,
       model_id: claim.model_id,
+      cache_hit: claim.cache_hit ?? false,
       status: claim.status,
     }));
 
@@ -119,14 +124,16 @@ export async function processDocument(
       if (error) throw new Error(error.message);
     }
 
-    await supabase.from("audit_events").insert({
+    const { error: auditError } = await supabase.from("audit_events").insert({
       organisation_id: document.organisation_id,
       action: "document.processed",
       entity: "documents",
       entity_id: document.id,
       before: null,
       after: { claimCount: rows.length, sha256 },
+      cache_hit: extractionCacheHit,
     });
+    if (auditError) throw new Error(auditError.message);
 
     await supabase
       .from("documents")
@@ -232,23 +239,40 @@ export async function runChecks(
     const discrepancy = createDiscrepancyRecord({ ...group, canonicalClaim: undefined }, routingClaims);
 
     let explanation: string | null = null;
+    let explanationCacheHit = false;
     if (hasGeminiModel()) {
       const ai = await explainIssue(discrepancy);
-      if (ai.status === "ok") explanation = JSON.stringify(ai.data);
+      if (ai.status === "ok") {
+        explanation = JSON.stringify(ai.data);
+        explanationCacheHit = ai.cached;
+      }
     }
 
-    const { error: issueError } = await supabase.from("issues").insert({
+    const { data: issue, error: issueError } = await supabase.from("issues").insert({
       organisation_id: organisationId,
       shipment_id: shipmentId,
       severity: group.severity,
       status: "open",
       suggested_fix_document: discrepancy.suggested_fix_document,
       explanation,
-    });
+      cache_hit: explanationCacheHit,
+    }).select("id").single();
     if (issueError) throw new Error(issueError.message);
+    if (explanation !== null) {
+      const { error: explanationAuditError } = await supabase.from("audit_events").insert({
+        organisation_id: organisationId,
+        action: "issue.explanation_generated",
+        entity: "issues",
+        entity_id: issue.id,
+        before: null,
+        after: { explanation },
+        cache_hit: explanationCacheHit,
+      });
+      if (explanationAuditError) throw new Error(explanationAuditError.message);
+    }
   }
 
-  await supabase.from("audit_events").insert({
+  const { error: checkAuditError } = await supabase.from("audit_events").insert({
     organisation_id: organisationId,
     action: "shipment.checked",
     entity: "shipments",
@@ -256,6 +280,7 @@ export async function runChecks(
     before: null,
     after: { checkCount: ruleResults.length, issueCount: groups.length },
   });
+  if (checkAuditError) throw new Error(checkAuditError.message);
 
   return { checkCount: ruleResults.length, issueCount: groups.length };
 }

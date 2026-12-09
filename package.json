@@ -9,6 +9,7 @@
     "lint": "eslint",
     "test": "vitest run",
     "eval": "tsx eval/run_eval.ts",
+    "cache:clear": "tsx scripts/cache-clear.ts",
     "extract:pathb": "tsx scripts/extract-pathb.ts",
     "demo:pipeline": "tsx scripts/pipeline-demo.ts"
   },
