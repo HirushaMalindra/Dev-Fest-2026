@@ -14,7 +14,7 @@ describe("Path B deterministic parsers", () => {
   it("finds invoice number, quantity, and weights in clean text", () => {
     const claims = facts(fixture("invoice-clean.txt"));
     expect(claims.invoice_number?.value).toBe("SL-EXP-2026-1001");
-    expect(claims.quantity?.value).toBe(804);
+    expect(claims.quantity?.value).toBe(1034);
     expect(claims.total_value?.value).toBe(7811.72);
   });
 

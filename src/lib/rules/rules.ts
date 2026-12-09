@@ -92,7 +92,9 @@ const rules: Rule[] = [
       if (!canonicalQuantity) return result("na", "critical", { canonical });
       const observed = claimsFor(context, "quantity").map((claim) => parseQuantity(claim.value, claim.unit)).filter((item): item is { value: number; unit: string | null } => item !== null);
       const units = observed.map((item) => item.unit).filter((unit): unit is string => Boolean(unit));
-      const conflict = units.length > 0 && units.some((unit) => unit !== canonicalQuantity.unit);
+      const uniqueUnits = [...new Set(units.map((unit) => unit.toLowerCase()))];
+      const canonicalUnit = canonicalQuantity.unit?.toLowerCase();
+      const conflict = uniqueUnits.length > 1 || (canonicalUnit !== null && canonicalUnit !== undefined && units.some((unit) => unit !== canonicalUnit));
       const mismatch = observed.some((item) => item.value !== canonicalQuantity.value);
       return result(conflict || mismatch ? "fail" : "pass", "critical", { canonical: canonicalQuantity, observed });
     },

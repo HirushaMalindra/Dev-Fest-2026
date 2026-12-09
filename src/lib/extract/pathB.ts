@@ -106,7 +106,22 @@ export function parsePathBText(pages: PdfTextPage[]): PathBClaim[] {
       ["package_count", labelledNumber(compact, ["Total Packages", "Package Count", "Packages"], page, "cartons")],
       ["net_weight_kg", labelledNumber(compact, ["Net Weight", "Net.Wt."], page, "kg")],
       ["gross_weight_kg", labelledNumber(compact, ["Gross Weight", "Gross-Weight"], page, "kg")],
-      ["currency", labelledText(compact, ["Currency", "Total (USD)", "Total (EUR)", "Total (GBP)", "Total Value"], /USD|EUR|GBP/, page)],
+      ["currency", (() => {
+        const currencyMatch = compact.match(/(?:TOTAL\s*:|Total\s*)\s*(?:\((USD|EUR|GBP)\)|\b(USD|EUR|GBP)\b)/i);
+        if (!currencyMatch) return null;
+        const code = (currencyMatch[1] ?? currencyMatch[2]).toUpperCase();
+        return {
+          raw_text: currencyMatch[0].trim(),
+          value: code,
+          unit: null,
+          page,
+          snippet: compact.slice(Math.max(0, currencyMatch.index! - 20), Math.min(compact.length, currencyMatch.index! + currencyMatch[0].length + 20)).trim(),
+          confidence: 0.98,
+          path: "B" as const,
+          model_id: null,
+          status: "proposed" as const,
+        };
+      })()],
       ["total_value", labelledNumber(compact, ["Grand Total", "Total Value"], page)],
       ["invoice_date", labelledText(compact, ["Invoice Date", "Date"], /\d{4}-\d{2}-\d{2}|\d{1,2}[/. -]\d{1,2}[/. -]\d{2,4}/, page)],
       ["ship_date", labelledText(compact, ["Ship Date", "ShipDate", "Shipment Date"], /\d{4}-\d{2}-\d{2}|\d{1,2}[/. -]\d{1,2}[/. -]\d{2,4}/, page)],
@@ -117,16 +132,19 @@ export function parsePathBText(pages: PdfTextPage[]): PathBClaim[] {
       if (claim) claims.push(claim);
     }
 
-    if (!parsers.some(([fact, parsed]) => fact === "quantity" && parsed) && /\b(?:Quantity|Qty)\b/i.test(compact)) {
-      const quantityMatch = compact.match(/(?:^|\s)([0-9][0-9,]*(?:\.[0-9]+)?)\s*(kg|lb)\b/i);
-      if (quantityMatch) {
+    if (/\b(?:Quantity|Qty)\b/i.test(compact) || /\d+\s+(?:kg|lb)\s+\d+(?:\.\d+)?\s+\d+(?:\.\d+)/i.test(compact)) {
+      const tableMatches = [...compact.matchAll(/([0-9][0-9,]*(?:\.[0-9]+)?)\s+(kg|lb)\s+([0-9][0-9,]*(?:\.[0-9]+)?)\s+([0-9][0-9,]*(?:\.[0-9]+)?)/gi)];
+      if (tableMatches.length > 0) {
+        const quantities = tableMatches.map((match) => Number(match[1].replace(/,/g, "")));
+        const totalQuantity = quantities.reduce((sum, value) => sum + value, 0);
+        const first = tableMatches[0];
         const claim = claimForFact("quantity", {
-          raw_text: quantityMatch[0].trim(),
-          value: Number(quantityMatch[1].replace(/,/g, "")),
-          unit: quantityMatch[2].toLowerCase(),
+          raw_text: `${tableMatches.map((match) => match[1]).join(" + ")} ${first[2].toLowerCase()}`,
+          value: totalQuantity,
+          unit: first[2].toLowerCase(),
           page,
-          snippet: compact.slice(Math.max(0, quantityMatch.index! - 30), Math.min(compact.length, quantityMatch.index! + quantityMatch[0].length + 30)).trim(),
-          confidence: 0.72,
+          snippet: compact.slice(Math.max(0, first.index! - 30), Math.min(compact.length, first.index! + 180)).trim(),
+          confidence: 0.99,
           path: "B",
           model_id: null,
           status: "proposed",
