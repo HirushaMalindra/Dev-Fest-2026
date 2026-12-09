@@ -13,6 +13,7 @@
     "demo:pipeline": "tsx scripts/pipeline-demo.ts"
   },
   "dependencies": {
+    "@google/adk": "^2.5.0",
     "@google/genai": "^3.8.0",
     "@napi-rs/canvas": "^1.2.1",
     "@phosphor-icons/react": "^2.1.10",
@@ -26,6 +27,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@google/adk-devtools": "^2.5.0",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^24.19.4",
     "@types/react": "^19",
