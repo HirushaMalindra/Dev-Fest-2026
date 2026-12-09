@@ -107,6 +107,21 @@ describe("mergeClaims", () => {
 });
 
 describe("canonicalValue", () => {
+  it("uses a confirmed Path M claim as canonical", () => {
+    const manual = makeClaim({
+      path: "M",
+      status: "confirmed",
+      fact: "quantity",
+      value: 1250,
+    });
+
+    expect(canonicalValue("quantity", [manual], RANKING)).toMatchObject({
+      value: 1250,
+      reason: "confirmed",
+      claim: manual,
+    });
+  });
+
   it("prefers person-confirmed or corrected claims over all other claims", () => {
     const invoiceAgreed = makeClaim({
       document_id: "doc-inv",
