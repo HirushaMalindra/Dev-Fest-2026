@@ -1,36 +1,96 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ExportReady
 
-## Getting Started
+An evidence-led **internal document-readiness check** for Ceylon tea export paperwork. ExportReady reads uploaded documents, compares extracted facts, runs deterministic checks, and records what a reviewer should verify.
 
-First, run the development server:
+## What problem it addresses
+
+Exporters often check the same shipment facts across invoices, packing lists and transport documents by hand. Differences can be missed, while extraction mistakes can create misleading alerts. ExportReady is a prototype to help reviewers find and inspect those differences; people remain responsible for confirming the documents and deciding what to do.
+
+## How it works
+
+1. A user signs in and opens a shipment. The starter seed provides three shipments with buyer, product, quantity and destination only; no documents or analysis are preloaded.
+2. The user uploads a PDF, JPG or PNG. Documents receive queued, reading, ready or failed status, with error and attempt details.
+3. Documents are processed sequentially. The ADK workflow orchestrates the configured Gemini Path A reader and Tesseract.js Path B OCR reader, then calls shared merge, checks, gates and explanation services.
+4. Claims retain their source path and review status. A reviewer can add a missing fact manually; manual claims are audited and included in normal checks.
+5. Deterministic rules create a check run and issues. A corrected upload is stored as a new document version; the previous version remains viewable, and check history is compared as resolved, new or unchanged.
+6. Users can inspect the checklist and append-only audit history, draft (but not send) an email, and export a report. Only an owner can approve, and only when the readiness gates pass.
+
+## Google AI products and code
+
+- **Gemini API** is the runtime model API, called through `@google/genai` in `src/lib/ai/gemini.ts` and `src/lib/ai/explain.ts`. Set `GEMINI_API_KEY` and a model ID in `config/model.json` to enable Path A and AI explanations. The model ID is blank by default, so Path A is not configured in a fresh checkout. The Gemini model and quota are selected by the operator; free-tier availability and limits can change.
+- **Google Agent Development Kit (ADK) for TypeScript** orchestrates live processing in `agents/agent.ts` and `agents/runner.ts`. The API route and ADK steps use shared services under `src/lib/services/`.
+- **Google AI Studio** is not called by the application. It can be used to create/manage a Gemini API key and check available model IDs.
+- Gemma, Gemini Embeddings and Vertex AI are not used by the current document-processing path.
+
+Path B OCR and deterministic checks can run without a Gemini key. With no model configured, claims are single-reader results; do not treat that as equivalent to two independent readers.
+
+## Setup
+
+Requirements: Node.js (current LTS), npm, and a Supabase project.
+
+1. Install dependencies:
+
+   ```bash
+   npm ci
+   ```
+
+2. Copy `.env.example` to `.env.local` (PowerShell: `Copy-Item .env.example .env.local`; macOS/Linux: `cp .env.example .env.local`). Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`. Keep the service-role key private and server-side.
+3. In the Supabase SQL Editor, run `supabase/schema.sql`, then `supabase/seed.sql`. The seed creates a local owner (`local-owner@exportready.local` / `exportready-local-only`) and three starter shipments. Change the local password before exposing any environment beyond local evaluation.
+4. To enable Gemini Path A, set `GEMINI_API_KEY` in `.env.local` and set `model` in `config/model.json` to a Gemini model ID available to your key. Keep `useCache` set to `false` for evaluation and recording.
+5. Start the app:
+
+   ```bash
+   npm run dev
+   ```
+
+Open `http://localhost:3000`, sign in with the seeded local account, and upload a document to a starter shipment. The starter records contain no documents or precomputed analysis.
+
+## Tests and evaluation
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm test
+npm run verify
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+`npm run verify` confirms `config/model.json` has `useCache: false`, runs the test suite, then runs the main and hold-out evaluations separately. It exits non-zero if cache is enabled, tests fail or evaluation fails. The evaluator itself is Path B OCR plus deterministic rules; it does not call Path A or the Gemini API. It writes `eval/out/results.md`, `eval/out/results.csv` and `eval/out/metrics.csv`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Run evaluation alone with `npm run eval`. If developing with caching enabled, the UI labels cached results as **Cached results (development mode)**. Do not tune prompts, rules or tolerances using hold-out results. `npm run cache:clear` clears persisted cache entries and requires the Supabase URL and service-role key.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+The row-level security check can be run with `npm run rls:check` after setting Supabase environment variables. `npx vitest run tests/adk-pipeline.test.ts` runs the focused direct-services/ADK parity check.
 
-## Learn More
+## Recorded evaluation
 
-To learn more about Next.js, take a look at the following resources:
+Generated by `npm run eval` with cache off on 2026-12-09. These are small synthetic sets, not evidence of production accuracy.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Dataset | Packs | Field accuracy (Path B) | Planted-error recall | False alerts | Document calls | Avg. seconds/document |
+|---|---:|---:|---:|---:|---:|---:|
+| Main | 15 | 48.8% (117/240) | 53.8% (7/13) | 0 | 44 | 0.30 |
+| Hold-out | 3 | 45.8% (22/48) | 100.0% (2/2) | 0 | 9 | 0.23 |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Path A was not run, so reader disagreement and Gemini calls were not measured. The hold-out result is only two planted errors; it is too small to support a broad accuracy claim. See [the full evaluation report](eval/out/results.md) for per-fact results, misses and false alerts.
 
-## Deploy on Vercel
+## Architecture
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```mermaid
+flowchart LR
+    U["Reviewer"] --> UI["Next.js Review UI"]
+    UI --> API["Authenticated API routes"]
+    API --> ADK["Google ADK workflow"]
+    ADK --> A["Gemini Path A (when configured)"]
+    ADK --> B["Tesseract.js Path B"]
+    ADK --> S["Shared merge, checks, gates and explanation services"]
+    S --> DB["Supabase Postgres with RLS"]
+    API --> STORE["Private Supabase document storage"]
+    S --> AUDIT["Audit events and check-run history"]
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Safeguards and limitations
+
+- The supported category is Ceylon tea export paperwork. Test and evaluation documents are synthetic; use synthetic documents for evaluation.
+- This is a prototype, not customs or legal advice. It is an internal document-readiness check, not a substitute for a broker or qualified reviewer.
+- Extraction may omit or misread fields. Review source documents and values; rule results are not a decision about a shipment.
+- Path A requires a configured model and API key. Model availability, cost and free-tier rate limits are controlled by Google; processing retries are bounded, but a provider outage can still leave a document failed.
+- The document queue is in-process, so it is not a durable distributed job queue. Restarting or deploying multiple app instances can affect queued work.
+- The evaluation results show substantial field-extraction misses. Zero observed false alerts on these small datasets does not establish that alerts are always correct or complete.
+- Supabase Auth and row-level security enforce organization access. The service-role key is server-only; generated email text is a draft and is never sent by the application.
+- Study timing and action counts exist only in the Review page's browser state. They are not written to the database.

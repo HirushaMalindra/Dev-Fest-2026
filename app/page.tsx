@@ -191,7 +191,7 @@ export default function Home() {
               <div className="grid grid-cols-[1fr_120px_120px] border-b border-slate-200 bg-slate-50 px-5 py-3 text-xs font-bold text-slate-500 sm:px-6"><span>Reference</span><span>Status</span><span className="text-right">Open</span></div>
               {shipments.map((shipment) => (
                 <Link key={shipment.id} href={`/shipments/${shipment.id}`} className="group grid grid-cols-[1fr_120px_120px] items-center border-b border-slate-100 px-5 py-5 last:border-0 hover:bg-blue-50/40 sm:px-6">
-                  <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-md border border-slate-200 bg-white text-slate-600"><ArchiveBoxIcon size={18} /></span><div><p className="font-bold text-slate-950">{shipment.shipment_reference}</p><p className="mt-1 text-xs text-slate-500">Created {new Date(shipment.created_at).toLocaleDateString()}</p></div></div>
+                  <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-md border border-slate-200 bg-white text-slate-600"><ArchiveBoxIcon size={18} /></span><div><p className="font-bold text-slate-950">{shipment.shipment_reference ?? `Shipment ${shipment.id.slice(0, 8)}`}</p><p className="mt-1 text-xs text-slate-500">Created {new Date(shipment.created_at).toLocaleDateString()}</p></div></div>
                   <span className="w-fit rounded-full bg-amber-50 px-2.5 py-1 text-xs font-bold capitalize text-amber-800">{shipment.status}</span><span className="justify-self-end text-slate-400 transition group-hover:translate-x-1 group-hover:text-blue-700"><ArrowRight size={20} /></span>
                 </Link>
               ))}

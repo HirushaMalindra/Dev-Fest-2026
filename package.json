@@ -12,7 +12,7 @@
     "cache:clear": "tsx scripts/cache-clear.ts",
     "rls:check": "tsx scripts/check-rls.ts",
     "extract:pathb": "tsx scripts/extract-pathb.ts",
-    "demo:pipeline": "tsx scripts/pipeline-demo.ts"
+    "verify": "tsx scripts/verify.ts"
   },
   "dependencies": {
     "@google/adk": "^2.5.0",

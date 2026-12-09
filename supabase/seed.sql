@@ -1,5 +1,4 @@
--- Demo seed for a synthetic-data-only local Supabase project.
--- The fixed UUID is used to make regeneration and test setup predictable.
+-- Local starter seed. It creates an owner and three shipments without documents or claims.
 
 do $$
 begin
@@ -12,11 +11,11 @@ begin
     values (
       '00000000-0000-0000-0000-000000000000',
       '10000000-0000-4000-8000-000000000001',
-      'authenticated', 'authenticated', 'demo-owner@exportready.local',
-      crypt('exportready-demo-only', gen_salt('bf')),
+      'authenticated', 'authenticated', 'local-owner@exportready.local',
+      crypt('exportready-local-only', gen_salt('bf')),
       now(),
       '{"provider":"email","providers":["email"]}',
-      '{"display_name":"Demo Owner"}',
+      '{"display_name":"Local Owner"}',
       now(), now()
     )
     on conflict (id) do update set
@@ -30,7 +29,7 @@ insert into public.organisations (id, organisation_id, name)
 values (
   '20000000-0000-4000-8000-000000000001',
   '20000000-0000-4000-8000-000000000001',
-  'ExportReady Demo Organisation'
+  'ExportReady Local Organisation'
 )
 on conflict (id) do update set
   organisation_id = excluded.organisation_id,
@@ -44,7 +43,7 @@ values (
   '20000000-0000-4000-8000-000000000001',
   '10000000-0000-4000-8000-000000000001',
   'owner',
-  'Demo Owner'
+  'Local Owner'
 )
 on conflict (user_id) do update set
   organisation_id = excluded.organisation_id,
@@ -53,16 +52,59 @@ on conflict (user_id) do update set
   updated_at = now();
 
 insert into public.shipments (
-  id, organisation_id, shipment_reference, status, created_by
+  id, organisation_id, product_description, quantity, created_by
+)
+values
+  (
+    '40000000-0000-4000-8000-000000000001',
+    '20000000-0000-4000-8000-000000000001',
+    'Ceylon black tea',
+    500,
+    '10000000-0000-4000-8000-000000000001'
+  ),
+  (
+    '40000000-0000-4000-8000-000000000002',
+    '20000000-0000-4000-8000-000000000001',
+    'Ceylon green tea',
+    750,
+    '10000000-0000-4000-8000-000000000001'
+  ),
+  (
+    '40000000-0000-4000-8000-000000000003',
+    '20000000-0000-4000-8000-000000000001',
+    'Ceylon tea assortment',
+    1000,
+    '10000000-0000-4000-8000-000000000001'
+  )
+on conflict (id) do update set
+  product_description = excluded.product_description,
+  quantity = excluded.quantity,
+  updated_at = now();
+
+with starter_parties (
+  shipment_id, party_type, legal_name, address
+) as (
+  values
+    ('40000000-0000-4000-8000-000000000001'::uuid, 'buyer', 'Example Buyer 001', null::text),
+    ('40000000-0000-4000-8000-000000000001'::uuid, 'consignee', null::text, 'Hamburg, Germany'),
+    ('40000000-0000-4000-8000-000000000002'::uuid, 'buyer', 'Example Buyer 002', null::text),
+    ('40000000-0000-4000-8000-000000000002'::uuid, 'consignee', null::text, 'Rotterdam, Netherlands'),
+    ('40000000-0000-4000-8000-000000000003'::uuid, 'buyer', 'Example Buyer 003', null::text),
+    ('40000000-0000-4000-8000-000000000003'::uuid, 'consignee', null::text, 'London, United Kingdom')
+)
+insert into public.shipment_parties (
+  organisation_id, shipment_id, party_type, legal_name, address
 )
 select
-  ('30000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
   '20000000-0000-4000-8000-000000000001',
-  'SYN-' || lpad(n::text, 3, '0'),
-  'draft',
-  '10000000-0000-4000-8000-000000000001'
-from generate_series(1, 15) as n
-on conflict (id) do update set
-  shipment_reference = excluded.shipment_reference,
-  status = excluded.status,
-  updated_at = now();
+  starter_parties.shipment_id,
+  starter_parties.party_type,
+  starter_parties.legal_name,
+  starter_parties.address
+from starter_parties
+where not exists (
+  select 1
+  from public.shipment_parties existing
+  where existing.shipment_id = starter_parties.shipment_id
+    and existing.party_type = starter_parties.party_type
+);

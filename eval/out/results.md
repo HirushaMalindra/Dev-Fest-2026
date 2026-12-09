@@ -1,6 +1,6 @@
 # ExportReady Evaluation Results
 
-- Date (UTC): 2026-12-09T10:26:38.823Z
+- Date (UTC): 2026-12-09T11:13:01.525Z
 - Model ID: Not configured (Path B-only evaluation)
 - Cache: OFF
 - Evaluation scope: Path B OCR and deterministic rules; Path A is not run.
@@ -21,7 +21,7 @@
 | Path B document calls | 44 |
 | Total extraction calls | 44 |
 | Cache hits | 0 (cache disabled; Path A not run) |
-| Average seconds per document | 0.33 |
+| Average seconds per document | 0.30 |
 
 ### Recall by planted error
 
@@ -207,7 +207,7 @@ None.
 | Path B document calls | 9 |
 | Total extraction calls | 9 |
 | Cache hits | 0 (cache disabled; Path A not run) |
-| Average seconds per document | 0.21 |
+| Average seconds per document | 0.23 |
 
 ### Recall by planted error
 

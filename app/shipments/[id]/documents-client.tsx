@@ -8,6 +8,7 @@ import { getChecklistStatus, shipmentChecklist } from "../../../src/lib/checklis
 import { authenticatedFetch } from "../../../src/lib/db/client";
 import { manualClaimFactSchema } from "../../../src/lib/manual-claims";
 import { diffLatestCheckRuns } from "../../../src/lib/check-diff";
+import { formatStudyDuration } from "../../../src/lib/study-measurement";
 
 const documentStatusSchema = z.object({
   id: z.string().uuid(),
@@ -88,6 +89,10 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
   const [approving, setApproving] = useState(false);
   const [approvalMessage, setApprovalMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [studyElapsedSeconds, setStudyElapsedSeconds] = useState(0);
+  const [studyStartedAt, setStudyStartedAt] = useState<number | null>(null);
+  const [studyRunning, setStudyRunning] = useState(false);
+  const [studySteps, setStudySteps] = useState(0);
   const selectedManualDocumentId = manualDocumentId || documents[0]?.id || "";
 
   const refreshDocuments = useCallback(async () => {
@@ -137,6 +142,39 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
     return () => window.clearInterval(timer);
   }, [refreshDocuments]);
 
+  useEffect(() => {
+    if (!studyRunning || studyStartedAt === null) return;
+    const updateElapsed = () => {
+      setStudyElapsedSeconds(Math.floor((Date.now() - studyStartedAt) / 1000));
+    };
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 1000);
+    return () => window.clearInterval(timer);
+  }, [studyRunning, studyStartedAt]);
+
+  function startStudyTimer() {
+    setStudyStartedAt(Date.now() - studyElapsedSeconds * 1000);
+    setStudyRunning(true);
+  }
+
+  function pauseStudyTimer() {
+    if (studyStartedAt !== null) {
+      setStudyElapsedSeconds(Math.floor((Date.now() - studyStartedAt) / 1000));
+    }
+    setStudyRunning(false);
+  }
+
+  function resetStudyMeasurement() {
+    setStudyElapsedSeconds(0);
+    setStudyStartedAt(null);
+    setStudyRunning(false);
+    setStudySteps(0);
+  }
+
+  function recordStudyStep() {
+    setStudySteps((count) => count + 1);
+  }
+
   async function uploadSelectedFile(selectedFile: File, previousDocumentId?: string): Promise<boolean> {
     setUploading(true);
     setError(null);
@@ -153,6 +191,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
         throw new Error(z.object({ error: z.string() }).parse(payload).error);
       }
       await refreshDocuments();
+      recordStudyStep();
       return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -185,6 +224,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
         throw new Error(z.object({ error: z.string() }).parse(payload).error);
       }
       await refreshDocuments();
+      recordStudyStep();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -214,6 +254,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
       setManualValue("");
       setManualUnit("");
       await refreshDocuments();
+      recordStudyStep();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -238,6 +279,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
       const { url } = z.object({ url: z.string().url() }).parse(payload);
       popup.opener = null;
       popup.location.assign(url);
+      recordStudyStep();
     } catch (cause) {
       popup.close();
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -257,6 +299,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
       const payload: unknown = await response.json();
       if (!response.ok) throw new Error(z.object({ error: z.string() }).parse(payload).error);
       setApprovalMessage("Shipment approved.");
+      recordStudyStep();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -432,6 +475,47 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
 
       {tab === "review" && (
         <section className="mt-8 grid gap-6 lg:grid-cols-[1fr_1fr]">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white p-5 lg:col-span-2">
+            <div>
+              <h2 className="font-bold text-slate-950">Study measurement</h2>
+              <p className="mt-1 max-w-xl text-sm text-slate-600">
+                Start when the task begins. Counts successful uploads, retries, file views, manual saves and approvals.
+                Measurements stay in this browser session and are not saved.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <output aria-label="Elapsed study time" className="font-mono text-2xl font-bold text-slate-950">
+                {formatStudyDuration(studyElapsedSeconds)}
+              </output>
+              <p aria-live="polite" className="text-sm font-semibold text-slate-700">
+                {studySteps} completed {studySteps === 1 ? "action" : "actions"}
+              </p>
+              {studyRunning ? (
+                <button
+                  type="button"
+                  onClick={pauseStudyTimer}
+                  className="h-10 rounded-md border border-slate-300 px-3 text-sm font-bold text-slate-800"
+                >
+                  Pause
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={startStudyTimer}
+                  className="h-10 rounded-md bg-slate-900 px-3 text-sm font-bold text-white"
+                >
+                  {studyElapsedSeconds > 0 ? "Resume" : "Start timer"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={resetStudyMeasurement}
+                className="h-10 rounded-md border border-slate-300 px-3 text-sm font-bold text-slate-800"
+              >
+                Reset
+              </button>
+            </div>
+          </div>
           <div className="rounded-lg border border-slate-200 bg-white p-6">
             <h2 className="font-bold text-slate-950">Extracted claims</h2>
             {role === "owner" && (
