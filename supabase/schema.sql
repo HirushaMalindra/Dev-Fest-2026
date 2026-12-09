@@ -28,7 +28,7 @@ grant execute on function public.current_organisation_ids() to authenticated;
 
 create table if not exists public.organisations (
   id uuid primary key default gen_random_uuid(),
-  organisation_id uuid not null unique references public.organisations(id),
+  organisation_id uuid not null unique references public.organisations(id) deferrable initially deferred,
   name text not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -76,6 +76,8 @@ create table if not exists public.documents (
   superseded boolean not null default false,
   page_count integer,
   sha256 text,
+  processing_status text not null default 'uploaded' check (processing_status in ('uploaded', 'reading', 'ready', 'failed')),
+  processing_error text,
   created_by uuid references auth.users(id),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),

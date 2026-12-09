@@ -1,0 +1,261 @@
+import { createHash } from "node:crypto";
+import { getModelConfig } from "./config";
+import { extractDocument, extractionToClaims } from "./ai/gemini";
+import { explainIssue } from "./ai/explain";
+import { extractPathB } from "./extract/pathB";
+import { canonicalValue, mergeClaims, type LedgerClaim } from "./extract/merge";
+import { exportRules, type RuleContext } from "./rules/rules";
+import { createDiscrepancyRecord, groupIssues, type RoutingClaim } from "./rules/route";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+export interface PipelineDocument {
+  id: string;
+  organisation_id: string;
+  shipment_id: string;
+  storage_path: string;
+  doc_type: string;
+  sha256: string | null;
+}
+
+export interface PipelineResult {
+  documentId: string;
+  status: "ready" | "failed";
+  claimCount: number;
+  error?: string;
+}
+
+const documentRanking = [
+  "shipment_profile",
+  "purchase_order",
+  "commercial_invoice",
+  "packing_list",
+  "bill_of_lading",
+];
+
+export function hasGeminiModel(): boolean {
+  try {
+    return Boolean(getModelConfig().model.trim());
+  } catch {
+    return false;
+  }
+}
+
+export async function processDocument(
+  supabase: SupabaseClient,
+  document: PipelineDocument,
+): Promise<PipelineResult> {
+  try {
+    await supabase
+      .from("documents")
+      .update({ processing_status: "reading", processing_error: null })
+      .eq("id", document.id)
+      .eq("organisation_id", document.organisation_id);
+
+    const download = await supabase.storage.from("documents").download(document.storage_path);
+    if (download.error) throw new Error(download.error.message);
+    const bytes = new Uint8Array(await download.data.arrayBuffer());
+
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    await supabase
+      .from("documents")
+      .update({ sha256 })
+      .eq("id", document.id)
+      .eq("organisation_id", document.organisation_id);
+
+    const pathB = await extractPathB(bytes);
+    const claimsB: LedgerClaim[] = pathB.map((claim) => ({
+      organisation_id: document.organisation_id,
+      shipment_id: document.shipment_id,
+      document_id: document.id,
+      document_type: document.doc_type,
+      fact: claim.fact,
+      raw_text: claim.raw_text,
+      value: claim.value,
+      unit: claim.unit,
+      page: claim.page,
+      snippet: claim.snippet,
+      confidence: claim.confidence,
+      path: "B",
+      model_id: null,
+      status: "proposed",
+    }));
+
+    let claimsA: LedgerClaim[] = [];
+    if (hasGeminiModel()) {
+      const outcome = await extractDocument(bytes, "application/pdf");
+      if (outcome.status === "ok") {
+        claimsA = extractionToClaims(outcome.data, outcome.model_id, {
+          shipment_id: document.shipment_id,
+          document_id: document.id,
+          organisation_id: document.organisation_id,
+        }).map((claim) => ({
+          ...claim,
+          document_type: document.doc_type,
+        }));
+      }
+    }
+
+    const merged = mergeClaims(claimsA, claimsB);
+    const rows = merged.map((claim) => ({
+      organisation_id: document.organisation_id,
+      shipment_id: document.shipment_id,
+      document_id: document.id,
+      fact: claim.fact,
+      raw_text: claim.raw_text,
+      value: claim.value,
+      unit: claim.unit,
+      page: claim.page,
+      snippet: claim.snippet,
+      confidence: claim.confidence,
+      path: claim.path,
+      model_id: claim.model_id,
+      status: claim.status,
+    }));
+
+    if (rows.length > 0) {
+      const { error } = await supabase
+        .from("claims")
+        .upsert(rows, { onConflict: "document_id,fact,path" });
+      if (error) throw new Error(error.message);
+    }
+
+    await supabase.from("audit_events").insert({
+      organisation_id: document.organisation_id,
+      action: "document.processed",
+      entity: "documents",
+      entity_id: document.id,
+      before: null,
+      after: { claimCount: rows.length, sha256 },
+    });
+
+    await supabase
+      .from("documents")
+      .update({ processing_status: "ready", processing_error: null })
+      .eq("id", document.id)
+      .eq("organisation_id", document.organisation_id);
+
+    await runChecks(supabase, document.shipment_id, document.organisation_id);
+    return { documentId: document.id, status: "ready", claimCount: rows.length };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await supabase
+      .from("documents")
+      .update({ processing_status: "failed", processing_error: message })
+      .eq("id", document.id)
+      .eq("organisation_id", document.organisation_id);
+    return { documentId: document.id, status: "failed", claimCount: 0, error: message };
+  }
+}
+
+export async function runChecks(
+  supabase: SupabaseClient,
+  shipmentId: string,
+  organisationId: string,
+): Promise<{ checkCount: number; issueCount: number }> {
+  const { data: documents, error: documentsError } = await supabase
+    .from("documents")
+    .select("id,doc_type")
+    .eq("shipment_id", shipmentId)
+    .eq("organisation_id", organisationId);
+  if (documentsError) throw new Error(documentsError.message);
+
+  const { data: claimRows, error: claimsError } = await supabase
+    .from("claims")
+    .select("id,document_id,fact,raw_text,value,unit,page,snippet,confidence,path,model_id,status,confirmed_by")
+    .eq("shipment_id", shipmentId)
+    .eq("organisation_id", organisationId);
+  if (claimsError) throw new Error(claimsError.message);
+
+  const documentTypes = new Map((documents ?? []).map((document) => [document.id, document.doc_type]));
+  const claims: LedgerClaim[] = (claimRows ?? []).map((row) => ({
+    id: row.id,
+    organisation_id: organisationId,
+    shipment_id: shipmentId,
+    document_id: row.document_id,
+    document_type: documentTypes.get(row.document_id),
+    fact: row.fact,
+    raw_text: row.raw_text,
+    value: row.value,
+    unit: row.unit,
+    page: row.page,
+    snippet: row.snippet,
+    confidence: row.confidence,
+    path: row.path,
+    model_id: row.model_id,
+    status: row.status,
+    confirmed_by: row.confirmed_by,
+  }));
+
+  const canonicalValues: Record<string, unknown> = {};
+  const facts = new Set(claims.map((claim) => claim.fact));
+  for (const fact of facts) {
+    const canonical = canonicalValue(fact, claims, documentRanking);
+    if (canonical.value !== null) canonicalValues[fact] = canonical.value;
+  }
+
+  const presentDocuments = [...new Set((documents ?? []).map((document) => document.doc_type))];
+  const ruleContext: RuleContext = { canonicalValues, claims, presentDocuments };
+  const ruleResults = exportRules.map((rule) => ({
+    ruleId: rule.id,
+    fact: rule.facts[0],
+    facts: rule.facts,
+    ...rule.comparator(ruleContext),
+  }));
+
+  if (ruleResults.length > 0) {
+    const checkRows = ruleResults.map((check) => ({
+      organisation_id: organisationId,
+      shipment_id: shipmentId,
+      fact: check.fact,
+      result: check.status,
+      severity: check.severity,
+      rule_code: check.ruleId,
+      explanation: JSON.stringify(check.valuesCompared),
+    }));
+    await supabase.from("checks").delete().eq("shipment_id", shipmentId).eq("organisation_id", organisationId);
+    const { error } = await supabase.from("checks").insert(checkRows);
+    if (error) throw new Error(error.message);
+  }
+
+  await supabase.from("issues").delete().eq("shipment_id", shipmentId).eq("organisation_id", organisationId);
+  const groups = groupIssues(ruleResults);
+  for (const group of groups) {
+    const routingClaims: RoutingClaim[] = claims.map((claim) => ({
+      fact: claim.fact,
+      document_id: claim.document_id,
+      document_type: claim.document_type,
+      value: claim.value,
+      unit: claim.unit,
+      page: claim.page,
+      status: claim.status,
+    }));
+    const discrepancy = createDiscrepancyRecord({ ...group, canonicalClaim: undefined }, routingClaims);
+
+    let explanation: string | null = null;
+    if (hasGeminiModel()) {
+      const ai = await explainIssue(discrepancy);
+      if (ai.status === "ok") explanation = JSON.stringify(ai.data);
+    }
+
+    const { error: issueError } = await supabase.from("issues").insert({
+      organisation_id: organisationId,
+      shipment_id: shipmentId,
+      severity: group.severity,
+      status: "open",
+      suggested_fix_document: discrepancy.suggested_fix_document,
+      explanation,
+    });
+    if (issueError) throw new Error(issueError.message);
+  }
+
+  await supabase.from("audit_events").insert({
+    organisation_id: organisationId,
+    action: "shipment.checked",
+    entity: "shipments",
+    entity_id: shipmentId,
+    before: null,
+    after: { checkCount: ruleResults.length, issueCount: groups.length },
+  });
+
+  return { checkCount: ruleResults.length, issueCount: groups.length };
+}
