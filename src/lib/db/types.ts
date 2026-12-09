@@ -81,6 +81,8 @@ export const documentSchema = z.object({
   superseded: z.boolean(),
   page_count: z.number().int().nonnegative().nullable().optional(),
   sha256: z.string().nullable().optional(),
+  processing_status: z.enum(["uploaded", "reading", "ready", "failed"]).default("uploaded"),
+  processing_error: z.string().nullable().optional(),
   created_by: z.string().uuid().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),

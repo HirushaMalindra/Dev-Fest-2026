@@ -1,0 +1,41 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { getServerContext } from "../../../../src/lib/db/server";
+
+export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = z.object({ id: z.string().uuid() }).parse(await params);
+    const context = await getServerContext(request);
+
+    const { data: shipment, error: shipmentError } = await context.supabase
+      .from("shipments")
+      .select("*")
+      .eq("id", id)
+      .eq("organisation_id", context.organisationId)
+      .maybeSingle();
+    if (shipmentError) throw new Error(shipmentError.message);
+    if (!shipment) return NextResponse.json({ error: "Shipment not found" }, { status: 404 });
+
+    const [documents, claims, checks, issues] = await Promise.all([
+      context.supabase.from("documents").select("*").eq("shipment_id", id).eq("organisation_id", context.organisationId),
+      context.supabase.from("claims").select("*").eq("shipment_id", id).eq("organisation_id", context.organisationId),
+      context.supabase.from("checks").select("*").eq("shipment_id", id).eq("organisation_id", context.organisationId),
+      context.supabase.from("issues").select("*").eq("shipment_id", id).eq("organisation_id", context.organisationId),
+    ]);
+
+    for (const response of [documents, claims, checks, issues]) {
+      if (response.error) throw new Error(response.error.message);
+    }
+
+    return NextResponse.json({
+      shipment,
+      documents: documents.data ?? [],
+      claims: claims.data ?? [],
+      checks: checks.data ?? [],
+      issues: issues.data ?? [],
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
+}

@@ -1,0 +1,109 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { createHash } from "node:crypto";
+import { getServerContext } from "../../../../../src/lib/db/server";
+import { processDocument } from "../../../../../src/lib/pipeline";
+
+const docTypeSchema = z.enum(["invoice", "packing_list", "bill_of_lading", "air_waybill", "purchase_order", "certificate", "unknown"]);
+
+function inferDocType(fileName: string): z.infer<typeof docTypeSchema> {
+  const name = fileName.toLowerCase();
+  if (name.includes("invoice")) return "invoice";
+  if (name.includes("packing") || name.includes("packlist")) return "packing_list";
+  if (name.includes("bill") || name.includes("lading") || name.includes("bol")) return "bill_of_lading";
+  if (name.includes("airway") || name.includes("awb")) return "air_waybill";
+  if (name.includes("purchase")) return "purchase_order";
+  if (name.includes("certificate") || name.includes("cert")) return "certificate";
+  return "unknown";
+}
+
+export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = z.object({ id: z.string().uuid() }).parse(await params);
+    const context = await getServerContext(request);
+
+    const { data: shipment, error: shipmentError } = await context.supabase
+      .from("shipments")
+      .select("id")
+      .eq("id", id)
+      .eq("organisation_id", context.organisationId)
+      .maybeSingle();
+    if (shipmentError) throw new Error(shipmentError.message);
+    if (!shipment) return NextResponse.json({ error: "Shipment not found" }, { status: 404 });
+
+    const form = await request.formData();
+    const file = form.get("file");
+    if (!(file instanceof File)) throw new Error("A file field named 'file' is required");
+
+    const mimeType = file.type || "application/octet-stream";
+    if (!mimeType.startsWith("application/pdf") && !mimeType.startsWith("image/")) {
+      throw new Error("Only PDF or image documents are accepted");
+    }
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength === 0) throw new Error("Uploaded file is empty");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+
+    const existing = await context.supabase
+      .from("documents")
+      .select("id")
+      .eq("organisation_id", context.organisationId)
+      .eq("shipment_id", id)
+      .eq("sha256", sha256)
+      .maybeSingle();
+    if (existing.data) return NextResponse.json({ document: existing.data, duplicate: true });
+
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const storagePath = `${context.organisationId}/${id}/${sha256}-${safeName}`;
+    const upload = await context.supabase.storage.from("documents").upload(storagePath, bytes, {
+      contentType: mimeType,
+      upsert: false,
+    });
+    if (upload.error) throw new Error(upload.error.message);
+
+    const requestedType = form.get("doc_type")?.toString();
+    const docType = requestedType ? docTypeSchema.parse(requestedType) : inferDocType(file.name);
+
+    const { data: document, error } = await context.supabase
+      .from("documents")
+      .insert({
+        organisation_id: context.organisationId,
+        shipment_id: id,
+        storage_path: storagePath,
+        doc_type: docType,
+        version: 1,
+        superseded: false,
+        page_count: null,
+        sha256,
+        processing_status: "uploaded",
+        created_by: context.userId,
+      })
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+
+    await context.supabase.from("audit_events").insert({
+      organisation_id: context.organisationId,
+      actor: context.userId,
+      action: "document.uploaded",
+      entity: "documents",
+      entity_id: document.id,
+      before: null,
+      after: { storage_path: storagePath, doc_type: docType, sha256 },
+    });
+
+    const processing = await processDocument(context.supabase, {
+      id: document.id,
+      organisation_id: context.organisationId,
+      shipment_id: id,
+      storage_path: storagePath,
+      doc_type: docType,
+      sha256,
+    });
+
+    return NextResponse.json({ document, processing }, { status: 201 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
+}

@@ -4,6 +4,7 @@ const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  serverExternalPackages: ["@napi-rs/canvas", "tesseract.js"],
   turbopack: {
     rules: {
       "*.css": {
