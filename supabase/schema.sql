@@ -93,6 +93,55 @@ alter table public.documents add column if not exists attempt_count integer not 
 alter table public.documents drop constraint if exists documents_attempt_count_nonnegative;
 alter table public.documents add constraint documents_attempt_count_nonnegative check (attempt_count >= 0);
 
+create or replace function public.create_document_version(
+  p_organisation_id uuid,
+  p_shipment_id uuid,
+  p_previous_document_id uuid,
+  p_storage_path text,
+  p_sha256 text,
+  p_created_by uuid
+)
+returns public.documents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  previous_document public.documents;
+  new_document public.documents;
+begin
+  select * into previous_document
+  from public.documents
+  where id = p_previous_document_id
+    and organisation_id = p_organisation_id
+    and shipment_id = p_shipment_id
+  for update;
+
+  if not found or previous_document.superseded then
+    raise exception 'Current document version not found';
+  end if;
+
+  update public.documents set superseded = true where id = previous_document.id;
+
+  insert into public.documents (
+    organisation_id, shipment_id, storage_path, doc_type, version,
+    superseded, sha256, processing_status, attempt_count, created_by
+  )
+  values (
+    p_organisation_id, p_shipment_id, p_storage_path, previous_document.doc_type,
+    previous_document.version + 1, false, p_sha256, 'queued', 0, p_created_by
+  )
+  returning * into new_document;
+
+  return new_document;
+end;
+$$;
+
+revoke all on function public.create_document_version(uuid, uuid, uuid, text, text, uuid)
+  from public, anon, authenticated;
+grant execute on function public.create_document_version(uuid, uuid, uuid, text, text, uuid)
+  to service_role;
+
 create table if not exists public.claims (
   id uuid primary key default gen_random_uuid(),
   organisation_id uuid not null references public.organisations(id) on delete cascade,
@@ -116,10 +165,22 @@ create table if not exists public.claims (
   unique (document_id, fact, path)
 );
 
+create table if not exists public.check_runs (
+  run_id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  shipment_id uuid not null references public.shipments(id) on delete cascade,
+  status text not null check (status in ('running', 'completed', 'failed')),
+  check_count integer not null default 0,
+  issue_count integer not null default 0,
+  created_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+
 create table if not exists public.checks (
   id uuid primary key default gen_random_uuid(),
   organisation_id uuid not null references public.organisations(id) on delete cascade,
   shipment_id uuid not null references public.shipments(id) on delete cascade,
+  run_id uuid not null references public.check_runs(run_id) on delete cascade,
   claim_id uuid references public.claims(id) on delete set null,
   fact text not null,
   result text not null check (result in ('pass', 'fail', 'na', 'waived')),
@@ -129,6 +190,39 @@ create table if not exists public.checks (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.checks add column if not exists run_id uuid;
+do $$
+declare
+  legacy_run record;
+  generated_run_id uuid;
+begin
+  for legacy_run in
+    select distinct organisation_id, shipment_id
+    from public.checks
+    where run_id is null
+  loop
+    insert into public.check_runs (
+      organisation_id, shipment_id, status, check_count, issue_count, completed_at
+    )
+    select legacy_run.organisation_id, legacy_run.shipment_id, 'completed', count(*), 0, now()
+    from public.checks
+    where organisation_id = legacy_run.organisation_id
+      and shipment_id = legacy_run.shipment_id
+    returning run_id into generated_run_id;
+
+    update public.checks
+    set run_id = generated_run_id
+    where organisation_id = legacy_run.organisation_id
+      and shipment_id = legacy_run.shipment_id
+      and run_id is null;
+  end loop;
+end;
+$$;
+alter table public.checks alter column run_id set not null;
+alter table public.checks drop constraint if exists checks_run_id_fkey;
+alter table public.checks add constraint checks_run_id_fkey
+  foreign key (run_id) references public.check_runs(run_id) on delete cascade;
 
 create table if not exists public.issues (
   id uuid primary key default gen_random_uuid(),
@@ -203,6 +297,8 @@ create index if not exists idx_documents_shipment on public.documents(shipment_i
 create index if not exists idx_documents_sha256 on public.documents(sha256);
 create index if not exists idx_claims_shipment_fact on public.claims(shipment_id, fact);
 create index if not exists idx_checks_shipment on public.checks(shipment_id);
+create index if not exists idx_checks_run on public.checks(run_id, rule_code);
+create index if not exists idx_check_runs_shipment on public.check_runs(shipment_id, created_at desc);
 create index if not exists idx_issues_shipment_status on public.issues(shipment_id, status);
 create index if not exists idx_tasks_issue on public.tasks(issue_id);
 create index if not exists idx_audit_events_org_created on public.audit_events(organisation_id, created_at desc);
@@ -236,6 +332,7 @@ alter table public.shipments enable row level security;
 alter table public.shipment_parties enable row level security;
 alter table public.documents enable row level security;
 alter table public.claims enable row level security;
+alter table public.check_runs enable row level security;
 alter table public.checks enable row level security;
 alter table public.issues enable row level security;
 alter table public.tasks enable row level security;
@@ -265,6 +362,9 @@ create policy documents_all on public.documents for all to authenticated
   using (organisation_id in (select organisation_id from public.current_organisation_ids()))
   with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
 create policy claims_all on public.claims for all to authenticated
+  using (organisation_id in (select organisation_id from public.current_organisation_ids()))
+  with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
+create policy check_runs_all on public.check_runs for all to authenticated
   using (organisation_id in (select organisation_id from public.current_organisation_ids()))
   with check (organisation_id in (select organisation_id from public.current_organisation_ids()));
 create policy checks_all on public.checks for all to authenticated

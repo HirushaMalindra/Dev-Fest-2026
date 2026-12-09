@@ -5,6 +5,7 @@ import Link from "next/link";
 import { z } from "zod";
 import modelConfig from "../../../config/model.json";
 import { manualClaimFactSchema } from "../../../src/lib/manual-claims";
+import { diffLatestCheckRuns } from "../../../src/lib/check-diff";
 
 const documentStatusSchema = z.object({
   id: z.string().uuid(),
@@ -29,15 +30,32 @@ const reviewClaimSchema = z.object({
   cache_hit: z.boolean().optional(),
   single_reader: z.boolean().optional(),
 });
-const shipmentResponseSchema = z.object({ claims: z.array(reviewClaimSchema) });
+const checkRunSchema = z.object({
+  run_id: z.string().uuid(),
+  status: z.enum(["running", "completed", "failed"]),
+  created_at: z.string(),
+});
+const checkSnapshotSchema = z.object({
+  run_id: z.string().uuid(),
+  rule_code: z.string(),
+  result: z.enum(["pass", "fail", "na", "waived"]),
+  explanation: z.unknown().nullable().optional(),
+});
+const shipmentResponseSchema = z.object({
+  claims: z.array(reviewClaimSchema),
+  check_runs: z.array(checkRunSchema),
+  checks: z.array(checkSnapshotSchema),
+});
 const factOptions = manualClaimFactSchema.options;
 type ManualClaimFact = z.infer<typeof manualClaimFactSchema>;
 
 export default function DocumentsClient({ shipmentId }: { shipmentId: string }) {
   const [documents, setDocuments] = useState<ShipmentDocument[]>([]);
   const [claims, setClaims] = useState<z.infer<typeof reviewClaimSchema>[]>([]);
+  const [checkRuns, setCheckRuns] = useState<z.infer<typeof checkRunSchema>[]>([]);
+  const [checks, setChecks] = useState<z.infer<typeof checkSnapshotSchema>[]>([]);
   const [file, setFile] = useState<File | null>(null);
-  const [tab, setTab] = useState<"documents" | "review">("documents");
+  const [tab, setTab] = useState<"documents" | "review" | "changes">("documents");
   const [fact, setFact] = useState<ManualClaimFact>("invoice_number");
   const [manualValue, setManualValue] = useState("");
   const [manualUnit, setManualUnit] = useState("");
@@ -62,7 +80,10 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
       if (!shipmentResponse.ok) {
         throw new Error(z.object({ error: z.string() }).parse(shipmentPayload).error);
       }
-      setClaims(shipmentResponseSchema.parse(shipmentPayload).claims);
+      const shipmentData = shipmentResponseSchema.parse(shipmentPayload);
+      setClaims(shipmentData.claims);
+      setCheckRuns(shipmentData.check_runs);
+      setChecks(shipmentData.checks);
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -81,15 +102,13 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
     return () => window.clearInterval(timer);
   }, [refreshDocuments]);
 
-  async function uploadDocument(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!file) return;
-    const form = event.currentTarget;
+  async function uploadSelectedFile(selectedFile: File, previousDocumentId?: string): Promise<boolean> {
     setUploading(true);
     setError(null);
     try {
       const body = new FormData();
-      body.set("file", file);
+      body.set("file", selectedFile);
+      if (previousDocumentId) body.set("previous_document_id", previousDocumentId);
       const response = await fetch(`/api/shipments/${shipmentId}/documents`, {
         method: "POST",
         body,
@@ -98,13 +117,23 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
       if (!response.ok) {
         throw new Error(z.object({ error: z.string() }).parse(payload).error);
       }
-      setFile(null);
-      form.reset();
       await refreshDocuments();
+      return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+      return false;
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function uploadDocument(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!file) return;
+    const form = event.currentTarget;
+    if (await uploadSelectedFile(file)) {
+      setFile(null);
+      form.reset();
     }
   }
 
@@ -157,6 +186,8 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
     }
   }
 
+  const checkDiff = diffLatestCheckRuns(checkRuns, checks);
+
   return (
     <main className="mx-auto min-h-screen max-w-4xl px-6 py-12">
       <Link href="/" className="text-sm font-semibold text-blue-700 hover:text-blue-900">
@@ -190,6 +221,14 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
           className={`rounded-md px-3 py-2 text-sm font-bold ${tab === "review" ? "bg-slate-900 text-white" : "border border-slate-300 text-slate-700"}`}
         >
           Review
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("changes")}
+          aria-current={tab === "changes" ? "page" : undefined}
+          className={`rounded-md px-3 py-2 text-sm font-bold ${tab === "changes" ? "bg-slate-900 text-white" : "border border-slate-300 text-slate-700"}`}
+        >
+          Changes
         </button>
       </nav>
 
@@ -237,6 +276,14 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
                       {document.processing_status} · attempt {document.attempt_count}
                     </p>
                   </div>
+                  <a
+                    href={`/api/shipments/${shipmentId}/documents/${document.id}/file`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-sm font-bold text-blue-700 hover:text-blue-900"
+                  >
+                    View file
+                  </a>
                   {document.processing_status === "failed" && (
                     <button
                       type="button"
@@ -246,6 +293,23 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
                     >
                       {retryingId === document.id ? "Retrying…" : "Retry"}
                     </button>
+                  )}
+                  {!document.superseded && (
+                    <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-slate-300 px-3 text-sm font-bold text-slate-800">
+                      Upload new version
+                      <input
+                        type="file"
+                        accept="application/pdf,.pdf"
+                        disabled={uploading}
+                        aria-label={`Upload new version of ${document.doc_type}`}
+                        className="sr-only"
+                        onChange={(event) => {
+                          const selectedFile = event.currentTarget.files?.[0];
+                          event.currentTarget.value = "";
+                          if (selectedFile) void uploadSelectedFile(selectedFile, document.id);
+                        }}
+                      />
+                    </label>
                   )}
                 </div>
                 {document.processing_error && (
@@ -292,6 +356,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
                 ))}
               </ul>
             )}
+
           </div>
           <form onSubmit={saveManualClaim} className="rounded-lg border border-slate-200 bg-white p-6">
             <h2 className="font-bold text-slate-950">Enter a value manually</h2>
@@ -356,6 +421,44 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
               </>
             )}
           </form>
+        </section>
+      )}
+
+      {tab === "changes" && (
+        <section className="mt-8 rounded-lg border border-slate-200 bg-white p-6">
+          <h2 className="font-bold text-slate-950">Check run changes</h2>
+          {checkDiff.previous && checkDiff.current ? (
+            <>
+              <p className="mt-2 text-sm text-slate-600">
+                Comparing {new Date(checkDiff.previous.created_at).toLocaleString()} with{" "}
+                {new Date(checkDiff.current.created_at).toLocaleString()}.
+              </p>
+              <ul className="mt-4 divide-y divide-slate-200">
+                {checkDiff.diffs.map((diff) => (
+                  <li key={diff.ruleCode} className="py-4 first:pt-0 last:pb-0">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="font-mono text-sm text-slate-900">{diff.ruleCode}</p>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold capitalize text-slate-700">
+                        {diff.category}
+                      </span>
+                    </div>
+                    <div className="mt-3 grid gap-3 text-xs sm:grid-cols-2">
+                      <p><b>Previous ({diff.previousResult ?? "missing"}):</b>{" "}
+                        <code>{JSON.stringify(diff.previousValues) ?? "—"}</code>
+                      </p>
+                      <p><b>Current ({diff.currentResult ?? "missing"}):</b>{" "}
+                        <code>{JSON.stringify(diff.currentValues) ?? "—"}</code>
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="mt-3 text-sm text-slate-600">
+              A second completed check run is needed before changes can be compared.
+            </p>
+          )}
         </section>
       )}
     </main>

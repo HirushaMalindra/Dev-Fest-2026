@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getModelConfig } from "./config";
 import { extractDocument, extractionToClaims } from "./ai/gemini";
 import { explainIssue } from "./ai/explain";
@@ -196,7 +196,17 @@ export async function runChecks(
   supabase: SupabaseClient,
   shipmentId: string,
   organisationId: string,
-): Promise<{ checkCount: number; issueCount: number }> {
+): Promise<{ runId: string; checkCount: number; issueCount: number }> {
+  const runId = randomUUID();
+  const { error: runInsertError } = await supabase.from("check_runs").insert({
+    run_id: runId,
+    organisation_id: organisationId,
+    shipment_id: shipmentId,
+    status: "running",
+  });
+  if (runInsertError) throw new Error(runInsertError.message);
+
+  try {
   const { data: documents, error: documentsError } = await supabase
     .from("documents")
     .select("id,doc_type")
@@ -256,13 +266,15 @@ export async function runChecks(
       severity: check.severity,
       rule_code: check.ruleId,
       explanation: JSON.stringify(check.valuesCompared),
+      run_id: runId,
     }));
-    await supabase.from("checks").delete().eq("shipment_id", shipmentId).eq("organisation_id", organisationId);
     const { error } = await supabase.from("checks").insert(checkRows);
     if (error) throw new Error(error.message);
   }
 
-  await supabase.from("issues").delete().eq("shipment_id", shipmentId).eq("organisation_id", organisationId);
+  const { error: clearIssuesError } = await supabase.from("issues").delete()
+    .eq("shipment_id", shipmentId).eq("organisation_id", organisationId);
+  if (clearIssuesError) throw new Error(clearIssuesError.message);
   const groups = groupIssues(ruleResults);
   for (const group of groups) {
     const routingClaims: RoutingClaim[] = claims.map((claim) => ({
@@ -323,9 +335,28 @@ export async function runChecks(
     entity: "shipments",
     entity_id: shipmentId,
     before: null,
-    after: { checkCount: ruleResults.length, issueCount: groups.length },
+    after: { runId, checkCount: ruleResults.length, issueCount: groups.length },
   });
   if (checkAuditError) throw new Error(checkAuditError.message);
 
-  return { checkCount: ruleResults.length, issueCount: groups.length };
+  const { error: completeError } = await supabase.from("check_runs").update({
+    status: "completed",
+    check_count: ruleResults.length,
+    issue_count: groups.length,
+    completed_at: new Date().toISOString(),
+  }).eq("run_id", runId).eq("organisation_id", organisationId);
+  if (completeError) throw new Error(completeError.message);
+
+  return { runId, checkCount: ruleResults.length, issueCount: groups.length };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const { error: failUpdateError } = await supabase.from("check_runs").update({
+      status: "failed",
+      completed_at: new Date().toISOString(),
+    }).eq("run_id", runId).eq("organisation_id", organisationId);
+    if (failUpdateError) {
+      throw new Error(`${message}; could not persist failed check run: ${failUpdateError.message}`);
+    }
+    throw error;
+  }
 }

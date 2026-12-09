@@ -16,14 +16,15 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     if (shipmentError) throw new Error(shipmentError.message);
     if (!shipment) return NextResponse.json({ error: "Shipment not found" }, { status: 404 });
 
-    const [documents, claims, checks, issues] = await Promise.all([
+    const [documents, claims, checks, issues, checkRuns] = await Promise.all([
       context.supabase.from("documents").select("*").eq("shipment_id", id).eq("organisation_id", context.organisationId),
       context.supabase.from("claims").select("*").eq("shipment_id", id).eq("organisation_id", context.organisationId),
       context.supabase.from("checks").select("*").eq("shipment_id", id).eq("organisation_id", context.organisationId),
       context.supabase.from("issues").select("*").eq("shipment_id", id).eq("organisation_id", context.organisationId),
+      context.supabase.from("check_runs").select("*").eq("shipment_id", id).eq("organisation_id", context.organisationId).order("created_at", { ascending: true }),
     ]);
 
-    for (const response of [documents, claims, checks, issues]) {
+    for (const response of [documents, claims, checks, issues, checkRuns]) {
       if (response.error) throw new Error(response.error.message);
     }
 
@@ -33,6 +34,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       claims: claims.data ?? [],
       checks: checks.data ?? [],
       issues: issues.data ?? [],
+      check_runs: checkRuns.data ?? [],
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -115,6 +115,7 @@ export const checkSchema = z.object({
   id: z.string().uuid(),
   organisation_id: z.string().uuid(),
   shipment_id: z.string().uuid(),
+  run_id: z.string().uuid(),
   claim_id: z.string().uuid().nullable().optional(),
   fact: z.string().min(1),
   result: checkResultSchema,
@@ -123,6 +124,17 @@ export const checkSchema = z.object({
   explanation: z.string().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
+});
+
+export const checkRunSchema = z.object({
+  run_id: z.string().uuid(),
+  organisation_id: z.string().uuid(),
+  shipment_id: z.string().uuid(),
+  status: z.enum(["running", "completed", "failed"]),
+  check_count: z.number().int().nonnegative(),
+  issue_count: z.number().int().nonnegative(),
+  created_at: z.string(),
+  completed_at: z.string().nullable().optional(),
 });
 
 export const issueSchema = z.object({
@@ -193,6 +205,7 @@ export type ShipmentParty = z.infer<typeof shipmentPartySchema>;
 export type Document = z.infer<typeof documentSchema>;
 export type Claim = z.infer<typeof claimSchema>;
 export type Check = z.infer<typeof checkSchema>;
+export type CheckRun = z.infer<typeof checkRunSchema>;
 export type Issue = z.infer<typeof issueSchema>;
 export type Task = z.infer<typeof taskSchema>;
 export type Approval = z.infer<typeof approvalSchema>;

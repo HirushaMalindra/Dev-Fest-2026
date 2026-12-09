@@ -56,6 +56,24 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const file = form.get("file");
     if (!(file instanceof File)) throw new Error("A file field named 'file' is required");
 
+    const previousDocumentId = form.get("previous_document_id")?.toString();
+    const requestedType = form.get("doc_type")?.toString();
+    let docType = requestedType ? docTypeSchema.parse(requestedType) : inferDocType(file.name);
+    if (previousDocumentId) {
+      const { data: previous, error: previousError } = await context.supabase
+        .from("documents")
+        .select("id,doc_type,superseded")
+        .eq("id", z.string().uuid().parse(previousDocumentId))
+        .eq("shipment_id", id)
+        .eq("organisation_id", context.organisationId)
+        .maybeSingle();
+      if (previousError) throw new Error(previousError.message);
+      if (!previous || previous.superseded) {
+        return NextResponse.json({ error: "Current document version not found" }, { status: 404 });
+      }
+      docType = docTypeSchema.parse(previous.doc_type);
+    }
+
     const mimeType = file.type || "application/octet-stream";
     if (!mimeType.startsWith("application/pdf")) {
       throw new Error("Only PDF documents are accepted");
@@ -71,9 +89,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .eq("organisation_id", context.organisationId)
       .eq("shipment_id", id)
       .eq("sha256", sha256)
+      .eq("doc_type", docType)
       .maybeSingle();
     if (existing.error) throw new Error(existing.error.message);
-    if (existing.data) return NextResponse.json({ document: existing.data, duplicate: true });
+    if (existing.data) {
+      if (previousDocumentId) {
+        return NextResponse.json(
+          { error: "This file matches an existing document version; upload a changed file." },
+          { status: 409 },
+        );
+      }
+      return NextResponse.json({ document: existing.data, duplicate: true });
+    }
 
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const storagePath = `${context.organisationId}/${id}/${sha256}-${safeName}`;
@@ -83,12 +110,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     });
     if (upload.error) throw new Error(upload.error.message);
 
-    const requestedType = form.get("doc_type")?.toString();
-    const docType = requestedType ? docTypeSchema.parse(requestedType) : inferDocType(file.name);
-
-    const { data: document, error } = await context.supabase
-      .from("documents")
-      .insert({
+    const inserted = previousDocumentId
+      ? await context.supabase.rpc("create_document_version", {
+        p_organisation_id: context.organisationId,
+        p_shipment_id: id,
+        p_previous_document_id: previousDocumentId,
+        p_storage_path: storagePath,
+        p_sha256: sha256,
+        p_created_by: context.userId,
+      })
+      : await context.supabase
+        .from("documents")
+        .insert({
         organisation_id: context.organisationId,
         shipment_id: id,
         storage_path: storagePath,
@@ -101,18 +134,25 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         attempt_count: 0,
         created_by: context.userId,
       })
-      .select("*")
-      .single();
+        .select("*")
+        .single();
+    const { data: document, error } = inserted;
+    if (error) {
+      const { error: cleanupError } = await context.supabase.storage.from("documents").remove([storagePath]);
+      if (cleanupError) {
+        throw new Error(`${error.message}; uploaded file cleanup failed: ${cleanupError.message}`);
+      }
+    }
     if (error) throw new Error(error.message);
 
     const { error: auditError } = await context.supabase.from("audit_events").insert({
       organisation_id: context.organisationId,
       actor: context.userId,
-      action: "document.uploaded",
+      action: previousDocumentId ? "document.version_uploaded" : "document.uploaded",
       entity: "documents",
       entity_id: document.id,
       before: null,
-      after: { storage_path: storagePath, doc_type: docType, sha256 },
+      after: { storage_path: storagePath, doc_type: docType, sha256, version: document.version },
     });
     if (auditError) throw new Error(auditError.message);
 
