@@ -7,7 +7,10 @@ export default function ShipmentPage({
   params: Promise<{ id: string }>;
 }) {
   return (
-    <Suspense fallback={<main className="p-8 text-sm text-slate-600">Loading shipment…</main>}>
+    <Suspense fallback={<main aria-label="Loading shipment" aria-busy="true" className="mx-auto w-full max-w-[1440px] px-5 py-8 sm:px-8">
+      <div className="h-8 w-64 animate-pulse rounded bg-slate-200" />
+      <div className="mt-8 h-64 animate-pulse rounded-lg bg-slate-100" />
+    </main>}>
       <ShipmentContent params={params} />
     </Suspense>
   );
