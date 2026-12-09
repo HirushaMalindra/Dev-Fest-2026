@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { z } from "zod";
 import modelConfig from "../../../config/model.json";
+import { getChecklistStatus, shipmentChecklist } from "../../../src/lib/checklist";
+import { authenticatedFetch } from "../../../src/lib/db/client";
 import { manualClaimFactSchema } from "../../../src/lib/manual-claims";
 import { diffLatestCheckRuns } from "../../../src/lib/check-diff";
 
@@ -43,9 +45,24 @@ const checkSnapshotSchema = z.object({
   explanation: z.unknown().nullable().optional(),
 });
 const shipmentResponseSchema = z.object({
+  parties: z.array(z.object({
+    party_type: z.string(),
+    address: z.string().nullable(),
+  })),
   claims: z.array(reviewClaimSchema),
   check_runs: z.array(checkRunSchema),
   checks: z.array(checkSnapshotSchema),
+  audit_events: z.array(z.object({
+    id: z.string().uuid(),
+    actor: z.string().uuid().nullable(),
+    action: z.string(),
+    entity: z.string(),
+    entity_id: z.string().uuid().nullable(),
+    before: z.unknown().nullable(),
+    after: z.unknown().nullable(),
+    cache_hit: z.boolean().nullable(),
+    created_at: z.string(),
+  })),
 });
 const factOptions = manualClaimFactSchema.options;
 type ManualClaimFact = z.infer<typeof manualClaimFactSchema>;
@@ -55,8 +72,11 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
   const [claims, setClaims] = useState<z.infer<typeof reviewClaimSchema>[]>([]);
   const [checkRuns, setCheckRuns] = useState<z.infer<typeof checkRunSchema>[]>([]);
   const [checks, setChecks] = useState<z.infer<typeof checkSnapshotSchema>[]>([]);
+  const [parties, setParties] = useState<z.infer<typeof shipmentResponseSchema>["parties"]>([]);
+  const [auditEvents, setAuditEvents] = useState<z.infer<typeof shipmentResponseSchema>["audit_events"]>([]);
+  const [role, setRole] = useState<"owner" | "documentation" | "viewer" | null>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [tab, setTab] = useState<"documents" | "review" | "changes">("documents");
+  const [tab, setTab] = useState<"documents" | "review" | "changes" | "checklist" | "audit">("documents");
   const [fact, setFact] = useState<ManualClaimFact>("invoice_number");
   const [manualValue, setManualValue] = useState("");
   const [manualUnit, setManualUnit] = useState("");
@@ -65,18 +85,21 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [approving, setApproving] = useState(false);
+  const [approvalMessage, setApprovalMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const selectedManualDocumentId = manualDocumentId || documents[0]?.id || "";
 
   const refreshDocuments = useCallback(async () => {
     try {
-      const response = await fetch(`/api/shipments/${shipmentId}/documents`, { cache: "no-store" });
+      const response = await authenticatedFetch(`/api/shipments/${shipmentId}/documents`, { cache: "no-store" });
       const payload: unknown = await response.json();
       if (!response.ok) {
         const message = z.object({ error: z.string() }).parse(payload).error;
         throw new Error(message);
       }
       setDocuments(documentsResponseSchema.parse(payload).documents);
-      const shipmentResponse = await fetch(`/api/shipments/${shipmentId}`, { cache: "no-store" });
+      const shipmentResponse = await authenticatedFetch(`/api/shipments/${shipmentId}`, { cache: "no-store" });
       const shipmentPayload: unknown = await shipmentResponse.json();
       if (!shipmentResponse.ok) {
         throw new Error(z.object({ error: z.string() }).parse(shipmentPayload).error);
@@ -85,6 +108,8 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
       setClaims(shipmentData.claims);
       setCheckRuns(shipmentData.check_runs);
       setChecks(shipmentData.checks);
+      setParties(shipmentData.parties);
+      setAuditEvents(shipmentData.audit_events);
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -94,11 +119,20 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
   }, [shipmentId]);
 
   useEffect(() => {
-    if (!manualDocumentId && documents[0]) setManualDocumentId(documents[0].id);
-  }, [documents, manualDocumentId]);
+    let active = true;
+    void authenticatedFetch("/api/auth/me", { cache: "no-store" })
+      .then(async (response) => {
+        const payload: unknown = await response.json();
+        if (!response.ok) throw new Error(z.object({ error: z.string() }).parse(payload).error);
+        const profile = z.object({ role: z.enum(["owner", "documentation", "viewer"]) }).parse(payload);
+        if (active) setRole(profile.role);
+      })
+      .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
-    void refreshDocuments();
+    void Promise.resolve().then(refreshDocuments);
     const timer = window.setInterval(() => void refreshDocuments(), 2000);
     return () => window.clearInterval(timer);
   }, [refreshDocuments]);
@@ -110,7 +144,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
       const body = new FormData();
       body.set("file", selectedFile);
       if (previousDocumentId) body.set("previous_document_id", previousDocumentId);
-      const response = await fetch(`/api/shipments/${shipmentId}/documents`, {
+      const response = await authenticatedFetch(`/api/shipments/${shipmentId}/documents`, {
         method: "POST",
         body,
       });
@@ -142,7 +176,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
     setRetryingId(documentId);
     setError(null);
     try {
-      const response = await fetch(
+      const response = await authenticatedFetch(
         `/api/shipments/${shipmentId}/documents/${documentId}/retry`,
         { method: "POST" },
       );
@@ -163,11 +197,11 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
     setSavingManual(true);
     setError(null);
     try {
-      const response = await fetch(`/api/shipments/${shipmentId}/claims/manual`, {
+      const response = await authenticatedFetch(`/api/shipments/${shipmentId}/claims/manual`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          document_id: manualDocumentId,
+          document_id: selectedManualDocumentId,
           fact,
           value: manualValue,
           unit: manualUnit,
@@ -187,7 +221,53 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
     }
   }
 
+  async function viewDocument(documentId: string) {
+    const popup = window.open("about:blank", "_blank");
+    if (!popup) {
+      setError("Allow pop-ups to open this document.");
+      return;
+    }
+
+    try {
+      const response = await authenticatedFetch(
+        `/api/shipments/${shipmentId}/documents/${documentId}/file`,
+        { cache: "no-store" },
+      );
+      const payload: unknown = await response.json();
+      if (!response.ok) throw new Error(z.object({ error: z.string() }).parse(payload).error);
+      const { url } = z.object({ url: z.string().url() }).parse(payload);
+      popup.opener = null;
+      popup.location.assign(url);
+    } catch (cause) {
+      popup.close();
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function approveShipment() {
+    setApproving(true);
+    setError(null);
+    setApprovalMessage(null);
+    try {
+      const response = await authenticatedFetch(`/api/shipments/${shipmentId}/approve`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const payload: unknown = await response.json();
+      if (!response.ok) throw new Error(z.object({ error: z.string() }).parse(payload).error);
+      setApprovalMessage("Shipment approved.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setApproving(false);
+    }
+  }
+
   const checkDiff = diffLatestCheckRuns(checkRuns, checks);
+  const canWrite = role === "owner" || role === "documentation";
+  const checklistStatus = getChecklistStatus(documents);
+  const destination = parties.find((party) => party.party_type === "consignee")?.address ?? "Not entered";
 
   return (
     <main className="mx-auto min-h-screen max-w-4xl px-6 py-12">
@@ -204,6 +284,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
             Cached results (development mode)
           </span>
         )}
+        {error && <p role="alert" className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>}
       </header>
 
       <nav className="mt-6 flex gap-2" aria-label="Shipment workspace tabs">
@@ -231,9 +312,26 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
         >
           Changes
         </button>
+        <button
+          type="button"
+          onClick={() => setTab("checklist")}
+          aria-current={tab === "checklist" ? "page" : undefined}
+          className={`rounded-md px-3 py-2 text-sm font-bold ${tab === "checklist" ? "bg-slate-900 text-white" : "border border-slate-300 text-slate-700"}`}
+        >
+          Checklist
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("audit")}
+          aria-current={tab === "audit" ? "page" : undefined}
+          className={`rounded-md px-3 py-2 text-sm font-bold ${tab === "audit" ? "bg-slate-900 text-white" : "border border-slate-300 text-slate-700"}`}
+        >
+          Audit
+        </button>
       </nav>
 
       {tab === "documents" && <>
+      {canWrite && (
       <section className="mt-8 rounded-lg border border-slate-200 bg-white p-6">
         <h2 className="font-bold text-slate-950">Upload a document</h2>
         <form onSubmit={uploadDocument} className="mt-4 flex flex-wrap items-end gap-3">
@@ -256,6 +354,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
         </form>
         {error && <p role="alert" className="mt-4 text-sm font-semibold text-red-700">{error}</p>}
       </section>
+      )}
 
       <section className="mt-6 rounded-lg border border-slate-200 bg-white p-6">
         <h2 className="font-bold text-slate-950">Documents</h2>
@@ -277,15 +376,14 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
                       {document.processing_status} · attempt {document.attempt_count}
                     </p>
                   </div>
-                  <a
-                    href={`/api/shipments/${shipmentId}/documents/${document.id}/file`}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => void viewDocument(document.id)}
                     className="text-sm font-bold text-blue-700 hover:text-blue-900"
                   >
                     View file
-                  </a>
-                  {document.processing_status === "failed" && (
+                  </button>
+                  {canWrite && document.processing_status === "failed" && (
                     <button
                       type="button"
                       onClick={() => void retryDocument(document.id)}
@@ -295,7 +393,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
                       {retryingId === document.id ? "Retrying…" : "Retry"}
                     </button>
                   )}
-                  {!document.superseded && (
+                  {canWrite && !document.superseded && (
                     <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-slate-300 px-3 text-sm font-bold text-slate-800">
                       Upload new version
                       <input
@@ -336,6 +434,17 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
         <section className="mt-8 grid gap-6 lg:grid-cols-[1fr_1fr]">
           <div className="rounded-lg border border-slate-200 bg-white p-6">
             <h2 className="font-bold text-slate-950">Extracted claims</h2>
+            {role === "owner" && (
+              <button
+                type="button"
+                onClick={() => void approveShipment()}
+                disabled={approving}
+                className="mt-4 rounded-md bg-slate-900 px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+              >
+                {approving ? "Checking gates…" : "Approve shipment"}
+              </button>
+            )}
+            {approvalMessage && <p role="status" className="mt-3 text-sm font-semibold text-green-800">{approvalMessage}</p>}
             {claims.length === 0 ? (
               <p className="mt-4 text-sm text-slate-600">
                 No claims are available. Add a value manually if extraction missed a fact.
@@ -359,7 +468,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
             )}
 
           </div>
-          <form onSubmit={saveManualClaim} className="rounded-lg border border-slate-200 bg-white p-6">
+          {canWrite ? <form onSubmit={saveManualClaim} className="rounded-lg border border-slate-200 bg-white p-6">
             <h2 className="font-bold text-slate-950">Enter a value manually</h2>
             <p className="mt-2 text-sm text-slate-600">
               Manual values are saved as confirmed claims and checks are recalculated.
@@ -373,7 +482,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
                 <label className="mt-4 block text-sm font-semibold text-slate-700">
                   Document
                   <select
-                    value={manualDocumentId}
+                    value={selectedManualDocumentId}
                     onChange={(event) => setManualDocumentId(event.currentTarget.value)}
                     className="mt-1 h-10 w-full rounded-md border border-slate-300 px-3"
                   >
@@ -421,7 +530,11 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
                 </button>
               </>
             )}
-          </form>
+          </form> : (
+            <p className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-600">
+              This account is read-only. Ask an owner to grant documentation access to make changes.
+            </p>
+          )}
         </section>
       )}
 
@@ -459,6 +572,65 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
             <p className="mt-3 text-sm text-slate-600">
               A second completed check run is needed before changes can be compared.
             </p>
+          )}
+        </section>
+      )}
+
+      {tab === "checklist" && (
+        <section className="mt-8 rounded-lg border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="font-bold text-slate-950">{shipmentChecklist.category} checklist</h2>
+              <p className="mt-1 text-sm text-slate-600">Destination: {destination}</p>
+            </div>
+            <p className="text-xs text-slate-500">Checklist version date: {shipmentChecklist.version_date}</p>
+          </div>
+          <ul className="mt-5 divide-y divide-slate-200">
+            {checklistStatus.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-4 first:pt-0 last:pb-0">
+                <div>
+                  <p className="font-semibold text-slate-900">{item.label}</p>
+                  <p className="mt-1 text-xs text-slate-600">
+                    {item.last_reviewed ? `Last reviewed ${item.last_reviewed}` : "Not reviewed"}
+                    {item.verification ? ` · ${item.verification}` : ""}
+                  </p>
+                </div>
+                <span className={`rounded-full px-3 py-1 text-xs font-bold ${
+                  item.status === "present" ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-900"
+                }`}>
+                  {item.status}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {tab === "audit" && (
+        <section className="mt-8 rounded-lg border border-slate-200 bg-white p-6">
+          <h2 className="font-bold text-slate-950">Audit trail</h2>
+          <p className="mt-1 text-sm text-slate-600">Events filtered to this shipment. Entries are append-only.</p>
+          {auditEvents.length === 0 ? (
+            <p className="mt-4 text-sm text-slate-600">No audit events are recorded yet.</p>
+          ) : (
+            <ul className="mt-4 divide-y divide-slate-200">
+              {auditEvents.map((event) => (
+                <li key={event.id} className="py-4 first:pt-0 last:pb-0">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="font-semibold text-slate-900">{event.action}</p>
+                    <time className="text-xs text-slate-500">{new Date(event.created_at).toLocaleString()}</time>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Actor {event.actor ?? "system"} · {event.entity} {event.entity_id ?? ""}
+                    {event.cache_hit === null ? "" : ` · cache ${event.cache_hit ? "hit" : "miss"}`}
+                  </p>
+                  <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
+                    <p><b>Before:</b> <code className="break-all">{JSON.stringify(event.before) ?? "—"}</code></p>
+                    <p><b>After:</b> <code className="break-all">{JSON.stringify(event.after) ?? "—"}</code></p>
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
         </section>
       )}

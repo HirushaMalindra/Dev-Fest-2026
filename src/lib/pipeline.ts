@@ -6,6 +6,7 @@ import { extractPathB } from "./extract/pathB";
 import { canonicalValue, mergeClaims, type LedgerClaim } from "./extract/merge";
 import { exportRules, type RuleContext } from "./rules/rules";
 import { createDiscrepancyRecord, groupIssues, type RoutingClaim } from "./rules/route";
+import { getRequiredDocumentTypes } from "./checklist";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export interface PipelineDocument {
@@ -210,7 +211,7 @@ export async function runChecks(
   try {
   const { data: documents, error: documentsError } = await supabase
     .from("documents")
-    .select("id,doc_type")
+    .select("id,doc_type,superseded")
     .eq("shipment_id", shipmentId)
     .eq("organisation_id", organisationId);
   if (documentsError) throw new Error(documentsError.message);
@@ -249,8 +250,15 @@ export async function runChecks(
     if (canonical.value !== null) canonicalValues[fact] = canonical.value;
   }
 
-  const presentDocuments = [...new Set((documents ?? []).map((document) => document.doc_type))];
-  const ruleContext: RuleContext = { canonicalValues, claims, presentDocuments };
+  const presentDocuments = [...new Set((documents ?? [])
+    .filter((document) => !document.superseded)
+    .map((document) => document.doc_type))];
+  const ruleContext: RuleContext = {
+    canonicalValues,
+    claims,
+    requiredDocuments: getRequiredDocumentTypes(),
+    presentDocuments,
+  };
   const ruleResults = exportRules.map((rule) => ({
     ruleId: rule.id,
     fact: rule.facts[0],

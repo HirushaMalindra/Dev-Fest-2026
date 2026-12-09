@@ -1,0 +1,28 @@
+{
+  "category": "Ceylon Tea",
+  "version_date": "2026-12-09",
+  "destination_field": "destination",
+  "items": [
+    {
+      "id": "commercial-invoice",
+      "label": "Commercial invoice",
+      "document_type": "invoice",
+      "source_url": null,
+      "last_reviewed": null
+    },
+    {
+      "id": "packing-list",
+      "label": "Packing list",
+      "document_type": "packing_list",
+      "source_url": null,
+      "last_reviewed": null
+    },
+    {
+      "id": "bill-of-lading",
+      "label": "Bill of lading",
+      "document_type": "bill_of_lading",
+      "source_url": null,
+      "last_reviewed": null
+    }
+  ]
+}

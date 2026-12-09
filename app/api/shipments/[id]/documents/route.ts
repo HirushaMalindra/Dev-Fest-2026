@@ -1,7 +1,7 @@
 import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { getServerContext } from "../../../../../src/lib/db/server";
+import { getRequestErrorStatus, getServerContext } from "../../../../../src/lib/db/server";
 import { processDocument } from "../../../../../src/lib/pipeline";
 import { documentProcessingQueue } from "../../../../../src/lib/document-queue";
 
@@ -34,14 +34,14 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = z.object({ id: z.string().uuid() }).parse(await params);
-    const context = await getServerContext(request);
+    const context = await getServerContext(request, "write");
 
     const { data: shipment, error: shipmentError } = await context.supabase
       .from("shipments")
@@ -185,6 +185,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ document }, { status: 202 });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }

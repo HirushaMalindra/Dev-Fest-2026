@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerContext } from "../../../../../src/lib/db/server";
+import { getRequestErrorStatus, getServerContext } from "../../../../../src/lib/db/server";
 import { approveShipment } from "../../../../../src/lib/report/approve";
 
 const approveBodySchema = z.object({
@@ -16,29 +16,14 @@ export async function POST(
     const rawBody = await request.json().catch(() => ({}));
     const body = approveBodySchema.parse(rawBody);
 
-    const context = await getServerContext(request);
-    if (!context.userId) {
-      return NextResponse.json({ error: "Authenticated user is required to approve" }, { status: 403 });
-    }
-
-    const { data: profile, error: profileError } = await context.supabase
-      .from("profiles")
-      .select("role")
-      .eq("user_id", context.userId)
-      .eq("organisation_id", context.organisationId)
-      .maybeSingle();
-
-    if (profileError) throw new Error(profileError.message);
-    if (!profile) {
-      return NextResponse.json({ error: "User profile not found in organisation" }, { status: 403 });
-    }
+    const context = await getServerContext(request, "owner");
 
     const result = await approveShipment({
       supabase: context.supabase,
       organisationId: context.organisationId,
       shipmentId: id,
       userId: context.userId,
-      role: profile.role,
+      role: context.role,
       comments: body.comments,
     });
 
@@ -55,6 +40,6 @@ export async function POST(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerContext } from "../../../../src/lib/db/server";
+import { getRequestErrorStatus, getServerContext } from "../../../../src/lib/db/server";
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -10,7 +10,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       value: z.unknown().optional(),
       unit: z.string().trim().nullable().optional(),
     }).parse(await request.json());
-    const context = await getServerContext(request);
+    const context = await getServerContext(request, "write");
 
     const { data: claim, error } = await context.supabase
       .from("claims")
@@ -47,6 +47,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ claim: updated });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }

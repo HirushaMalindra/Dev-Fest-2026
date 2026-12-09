@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerContext } from "../../../../../../../src/lib/db/server";
+import { getRequestErrorStatus, getServerContext } from "../../../../../../../src/lib/db/server";
 
 export async function GET(
   request: NextRequest,
@@ -26,9 +26,11 @@ export async function GET(
       .from("documents")
       .createSignedUrl(document.storage_path, 60);
     if (signedUrlError) throw new Error(signedUrlError.message);
-    return NextResponse.redirect(data.signedUrl);
+    return NextResponse.json({ url: data.signedUrl }, {
+      headers: { "Cache-Control": "no-store" },
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }

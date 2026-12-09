@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerContext } from "../../../../src/lib/db/server";
+import { getRequestErrorStatus, getServerContext } from "../../../../src/lib/db/server";
 import { draftEmail } from "../../../../src/lib/ai/explain";
 
 const emailSchema = z.object({
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   try {
     const { id } = z.object({ id: z.string().uuid() }).parse(await params);
     const body = emailSchema.parse(await request.json());
-    const context = await getServerContext(request);
+    const context = await getServerContext(request, "write");
 
     const { data: issue, error } = await context.supabase
       .from("issues")
@@ -58,6 +58,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ email: outcome.data, issue: updated });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }

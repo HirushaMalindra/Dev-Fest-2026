@@ -1,7 +1,7 @@
 import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { documentProcessingQueue } from "../../../../../../../src/lib/document-queue";
-import { getServerContext } from "../../../../../../../src/lib/db/server";
+import { getRequestErrorStatus, getServerContext } from "../../../../../../../src/lib/db/server";
 import { processDocument } from "../../../../../../../src/lib/pipeline";
 
 export async function POST(
@@ -13,7 +13,7 @@ export async function POST(
       id: z.string().uuid(),
       documentId: z.string().uuid(),
     }).parse(await params);
-    const context = await getServerContext(request);
+    const context = await getServerContext(request, "write");
     const { data: document, error } = await context.supabase
       .from("documents")
       .update({ processing_status: "queued", processing_error: null })
@@ -39,6 +39,6 @@ export async function POST(
     return NextResponse.json({ document }, { status: 202 });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }

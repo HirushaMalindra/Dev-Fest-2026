@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerContext } from "../../../../../../src/lib/db/server";
+import { getRequestErrorStatus, getServerContext } from "../../../../../../src/lib/db/server";
 import { manualClaimInputSchema, parseManualClaimValue } from "../../../../../../src/lib/manual-claims";
 import { runChecks } from "../../../../../../src/lib/pipeline";
 
@@ -11,7 +11,7 @@ export async function POST(
   try {
     const { id } = z.object({ id: z.string().uuid() }).parse(await params);
     const body = manualClaimInputSchema.parse(await request.json());
-    const context = await getServerContext(request);
+    const context = await getServerContext(request, "write");
     if (!context.userId) {
       return NextResponse.json({ error: "Sign in before adding a manual claim" }, { status: 401 });
     }
@@ -75,6 +75,6 @@ export async function POST(
     return NextResponse.json({ claim }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: getRequestErrorStatus(error) });
   }
 }
