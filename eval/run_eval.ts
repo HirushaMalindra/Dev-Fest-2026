@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import modelConfig from "../config/model.json";
 import { extractPathB, type PathBClaim } from "../src/lib/extract/pathB";
 import { canonicalValue, type LedgerClaim } from "../src/lib/extract/merge";
 import { exportRules, type RuleContext } from "../src/lib/rules/rules";
@@ -30,7 +31,6 @@ interface Miss {
   fact: string;
   expected: unknown;
   actual: unknown;
-  path: string;
 }
 
 interface FalseAlert {
@@ -39,9 +39,31 @@ interface FalseAlert {
   values: unknown;
 }
 
+interface PackResult {
+  packId: string;
+  misses: Miss[];
+  falseAlerts: FalseAlert[];
+  foundRules: Set<string>;
+  callsB: number;
+  seconds: number;
+  factStats: Record<string, { matched: number; total: number }>;
+}
+
+interface DatasetResult {
+  name: string;
+  manifest: Manifest;
+  packs: PackResult[];
+}
+
 const root = process.cwd();
-const manifestPath = path.join(root, "synthetic", "out", "manifest.json");
+const mainManifestPath = path.join(root, "synthetic", "out", "manifest.json");
+const holdoutManifestPath = path.join(root, "synthetic", "out", "holdout", "manifest.json");
 const ranking = ["shipment_profile", "purchase_order", "commercial_invoice", "packing_list", "bill_of_lading"];
+const factKeys = [
+  "invoice_number", "buyer_name", "exporter_name", "product_description", "quantity", "quantity_unit",
+  "package_count", "net_weight_kg", "gross_weight_kg", "currency", "total_value", "line_items",
+  "invoice_date", "ship_date", "incoterm", "transport_mode",
+];
 
 const errorToRule: Record<string, string> = {
   package_count_mismatch: "package_count_match",
@@ -82,10 +104,26 @@ function exactComparable(fact: string, value: unknown, unit: string | null = nul
   }
 }
 
-function pathBToLedger(claim: PathBClaim, documentId: string, documentType: string): LedgerClaim {
+function documentType(fileName: string): string {
+  const name = fileName.toLowerCase();
+  if (name.startsWith("commercial_invoice.")) return "commercial_invoice";
+  if (name.startsWith("packing_list.")) return "packing_list";
+  if (name.startsWith("bill_of_lading.")) return "bill_of_lading";
+  return "unknown";
+}
+
+function mimeType(fileName: string): string | null {
+  const extension = path.extname(fileName).toLowerCase();
+  if (extension === ".pdf") return "application/pdf";
+  if (extension === ".jpg" || extension === ".jpeg") return "image/jpeg";
+  if (extension === ".png") return "image/png";
+  return null;
+}
+
+function pathBToLedger(claim: PathBClaim, documentId: string, type: string): LedgerClaim {
   return {
     document_id: documentId,
-    document_type: documentType,
+    document_type: type,
     fact: claim.fact,
     raw_text: claim.raw_text,
     value: claim.value,
@@ -99,274 +137,265 @@ function pathBToLedger(claim: PathBClaim, documentId: string, documentType: stri
   };
 }
 
-async function processPack(pack: ManifestPack): Promise<{
-  misses: Miss[];
-  falseAlerts: FalseAlert[];
-  extractedFacts: number;
-  matchedPathB: number;
-  groundTruthFacts: number;
-  foundRules: Set<string>;
-  callsA: number;
-  cachedCallsA: number;
-  secondsPerDocument: number;
-  factStats: Record<string, { matched: number; total: number }>;
-}> {
-  const packDir = path.join(root, "synthetic", "out", pack.pack_id);
-  const groundTruth = JSON.parse(await fs.readFile(path.join(packDir, "ground_truth.json"), "utf8")) as Record<string, unknown>;
+async function evaluatePack(pack: ManifestPack, datasetDirectory: string): Promise<PackResult> {
+  const packDirectory = path.join(datasetDirectory, pack.pack_id);
+  const groundTruth = JSON.parse(
+    await fs.readFile(path.join(packDirectory, "ground_truth.json"), "utf8"),
+  ) as Record<string, unknown>;
   const claims: LedgerClaim[] = [];
-  let secondsPerDocument = 0;
-  const factStats: Record<string, { matched: number; total: number }> = {};
+  let seconds = 0;
+  let callsB = 0;
 
   for (const fileName of pack.files) {
-    if (!fileName.endsWith(".pdf")) continue;
+    const type = mimeType(fileName);
+    if (!type) continue;
+
     const started = performance.now();
-    const pdfBytes = new Uint8Array(await fs.readFile(path.join(packDir, fileName)));
-    const pathB = await extractPathB(pdfBytes);
-    secondsPerDocument += (performance.now() - started) / 1000;
-
-    let documentType = "unknown";
-    if (fileName === "commercial_invoice.pdf") documentType = "commercial_invoice";
-    if (fileName === "packing_list.pdf") documentType = "packing_list";
-    if (fileName === "bill_of_lading.pdf") documentType = "bill_of_lading";
-
-    for (const claim of pathB) {
-      claims.push(pathBToLedger(claim, fileName, documentType));
-    }
+    const bytes = new Uint8Array(await fs.readFile(path.join(packDirectory, fileName)));
+    const extracted = await extractPathB(bytes, type);
+    seconds += (performance.now() - started) / 1000;
+    callsB += 1;
+    claims.push(...extracted.map((claim) => pathBToLedger(claim, fileName, documentType(fileName))));
   }
 
-  const missRows: Miss[] = [];
-  let matchedPathB = 0;
-  const groundTruthFacts = 16;
-  const factKeys = [
-    "invoice_number", "buyer_name", "exporter_name", "product_description", "quantity", "quantity_unit",
-    "package_count", "net_weight_kg", "gross_weight_kg", "currency", "total_value", "line_items",
-    "invoice_date", "ship_date", "incoterm", "transport_mode",
-  ];
-
-  for (const fact of factKeys) {
-    const expected = groundTruth[fact];
-    const byFact = claims.filter((claim) => claim.fact === fact);
-    const canonical = byFact.length
-      ? canonicalValue(fact, byFact, ranking)
-      : { value: null, unit: null, claim: null, reason: "missing" as const };
-
-    if (fact === "line_items" || fact === "buyer_name" || fact === "exporter_name" || fact === "product_description" || fact === "quantity_unit" || fact === "incoterm" || fact === "transport_mode") {
-      continue;
-    }
-
-    const actual = canonical.value;
-    const matched = canonical.value !== null && exactComparable(fact, canonical.value, canonical.unit) === exactComparable(fact, expected);
-    const factCounts = factStats[fact] ?? { matched: 0, total: 0 };
-    factCounts.total += 1;
-    if (matched) {
-      matchedPathB += 1;
-      factCounts.matched += 1;
-    }
-    factStats[fact] = factCounts;
-    if (!matched) {
-      missRows.push({ packId: pack.pack_id, fact, expected, actual, path: "B/merged" });
-    }
-  }
-
+  const factStats: PackResult["factStats"] = {};
+  const misses: Miss[] = [];
   const canonicalValues: Record<string, unknown> = {};
-  for (const fact of new Set(claims.map((claim) => claim.fact))) {
-    const canonical = canonicalValue(fact, claims, ranking);
+  for (const fact of factKeys) {
+    const factClaims = claims.filter((claim) => claim.fact === fact);
+    const canonical = factClaims.length
+      ? canonicalValue(fact, factClaims, ranking)
+      : { value: null, unit: null };
+    const expected = groundTruth[fact];
+    const matched = canonical.value !== null
+      && exactComparable(fact, canonical.value, canonical.unit ?? null) === exactComparable(fact, expected);
+    factStats[fact] = { matched: matched ? 1 : 0, total: 1 };
+    if (!matched) misses.push({ packId: pack.pack_id, fact, expected, actual: canonical.value });
     if (canonical.value !== null) canonicalValues[fact] = canonical.value;
   }
 
-  // Ground truth supplies facts that deterministic Path B deliberately does not extract.
-  // This keeps rule evaluation focused on mismatch detection rather than unrelated extraction coverage.
+  // Ground truth fills fields Path B does not extract so the rule report isolates planted mismatches.
   for (const fact of ["line_items", "quantity_unit", "buyer_name", "exporter_name"] as const) {
     if (groundTruth[fact] !== null && groundTruth[fact] !== undefined) {
       canonicalValues[fact] = groundTruth[fact];
     }
   }
 
-  const presentDocuments = [...new Set(claims.map((claim) => claim.document_type).filter((type): type is string => Boolean(type) && type !== "unknown") )];
-  for (const fileName of pack.files) {
-    if (fileName === "commercial_invoice.pdf") presentDocuments.push("commercial_invoice");
-    if (fileName === "packing_list.pdf") presentDocuments.push("packing_list");
-    if (fileName === "bill_of_lading.pdf") presentDocuments.push("bill_of_lading");
-  }
-  const present = [...new Set(presentDocuments)];
-
-  const ruleContext: RuleContext = { canonicalValues, claims, requiredDocuments: ["commercial_invoice", "packing_list", "bill_of_lading"], presentDocuments: present };
-  const ruleResults = exportRules.map((rule) => ({ ruleId: rule.id, ...rule.comparator(ruleContext) }));
-  const foundRules = new Set(ruleResults.filter((rule) => rule.status === "fail").map((rule) => rule.ruleId));
-
-  const falseAlerts: FalseAlert[] = [];
-  if (pack.planted_errors.length === 0) {
-    for (const rule of ruleResults) {
-      if (rule.status === "fail") {
-        falseAlerts.push({ packId: pack.pack_id, rule: rule.ruleId, values: rule.valuesCompared });
-      }
-    }
-  } else {
-    for (const rule of ruleResults) {
-      if (rule.status === "fail" && !pack.planted_errors.some((planted) => errorToRule[planted.type] === rule.ruleId)) {
-        falseAlerts.push({ packId: pack.pack_id, rule: rule.ruleId, values: rule.valuesCompared });
-      }
-    }
-  }
-
-  return {
-    misses: missRows,
-    falseAlerts,
-    extractedFacts: matchedPathB + missRows.length,
-    matchedPathB,
-    groundTruthFacts,
-    foundRules,
-    callsA: 0,
-    cachedCallsA: 0,
-    secondsPerDocument: pack.files.filter((file) => file.endsWith(".pdf")).length
-      ? secondsPerDocument / pack.files.filter((file) => file.endsWith(".pdf")).length
-      : 0,
-    factStats,
+  const presentDocuments = pack.files
+    .map(documentType)
+    .filter((type) => type !== "unknown");
+  const ruleContext: RuleContext = {
+    canonicalValues,
+    claims,
+    requiredDocuments: ["commercial_invoice", "packing_list", "bill_of_lading"],
+    presentDocuments,
   };
+  const results = exportRules.map((rule) => ({ ruleId: rule.id, ...rule.comparator(ruleContext) }));
+  const foundRules = new Set(results.filter((result) => result.status === "fail").map((result) => result.ruleId));
+  const falseAlerts: FalseAlert[] = [];
+
+  for (const result of results) {
+    const isExpected = pack.planted_errors.some((planted) => errorToRule[planted.type] === result.ruleId);
+    if (result.status === "fail" && !isExpected) {
+      falseAlerts.push({ packId: pack.pack_id, rule: result.ruleId, values: result.valuesCompared });
+    }
+  }
+
+  return { packId: pack.pack_id, misses, falseAlerts, foundRules, callsB, seconds, factStats };
+}
+
+async function evaluateDataset(
+  name: string,
+  manifestPath: string,
+  manifest: Manifest,
+): Promise<DatasetResult> {
+  const datasetDirectory = path.dirname(manifestPath);
+  const packs: PackResult[] = [];
+  for (const pack of manifest.packs) {
+    packs.push(await evaluatePack(pack, datasetDirectory));
+  }
+  return { name, manifest, packs };
+}
+
+function validateDatasetSplit(main: Manifest, holdout: Manifest): void {
+  const cleanPacks = holdout.packs.filter((pack) => pack.planted_errors.length === 0);
+  const errorPacks = holdout.packs.filter((pack) => pack.planted_errors.length > 0);
+  const photographedPacks = holdout.packs.filter((pack) =>
+    pack.files.some((file) => /\.(jpe?g|png)$/i.test(file)) && pack.scan_noise_file,
+  );
+  const mainIds = new Set(main.packs.map((pack) => pack.pack_id));
+
+  if (main.seed === holdout.seed) throw new Error("Main and hold-out manifests must use different seeds");
+  if (main.packs.length !== 15 || main.category !== holdout.category) {
+    throw new Error("Main and hold-out manifests must contain the same 15-pack category baseline");
+  }
+  if (holdout.packs.length !== 3 || cleanPacks.length !== 1 || errorPacks.length !== 2) {
+    throw new Error("Hold-out manifest must contain one clean pack and two packs with planted errors");
+  }
+  if (photographedPacks.length !== 1) {
+    throw new Error("Hold-out manifest must contain exactly one photographed-style image pack");
+  }
+  if (holdout.packs.some((pack) => mainIds.has(pack.pack_id))) {
+    throw new Error("Hold-out pack IDs must not overlap the main set");
+  }
+}
+
+function percentage(matched: number, total: number): string {
+  return total ? `${(matched / total * 100).toFixed(1)}% (${matched}/${total})` : "Not measured";
+}
+
+function renderDataset(result: DatasetResult): string[] {
+  const allErrors = result.manifest.packs.flatMap((pack) => pack.planted_errors);
+  const falseAlerts = result.packs.flatMap((pack) => pack.falseAlerts);
+  const misses = result.packs.flatMap((pack) => pack.misses);
+  const totalCallsB = result.packs.reduce((sum, pack) => sum + pack.callsB, 0);
+  const totalSeconds = result.packs.reduce((sum, pack) => sum + pack.seconds, 0);
+  const recallByType = new Map<string, { found: number; total: number }>();
+  const factStats = new Map<string, { matched: number; total: number }>();
+
+  for (let index = 0; index < result.manifest.packs.length; index += 1) {
+    const pack = result.manifest.packs[index];
+    const packResult = result.packs[index];
+    for (const planted of pack.planted_errors) {
+      const rule = errorToRule[planted.type];
+      const counts = recallByType.get(planted.type) ?? { found: 0, total: 0 };
+      counts.total += 1;
+      if (rule && packResult.foundRules.has(rule)) counts.found += 1;
+      recallByType.set(planted.type, counts);
+    }
+    for (const [fact, counts] of Object.entries(packResult.factStats)) {
+      const aggregate = factStats.get(fact) ?? { matched: 0, total: 0 };
+      aggregate.matched += counts.matched;
+      aggregate.total += counts.total;
+      factStats.set(fact, aggregate);
+    }
+  }
+
+  const lines = [
+    `## ${result.name}`,
+    "",
+    `- Category: ${result.manifest.category}`,
+    `- Seed: ${result.manifest.seed}`,
+    `- Packs: ${result.manifest.packs.length}`,
+    "",
+    "| Metric | Result |",
+    "|---|---:|",
+    `| Field accuracy, Path B | ${percentage([...factStats.values()].reduce((sum, value) => sum + value.matched, 0), [...factStats.values()].reduce((sum, value) => sum + value.total, 0))} |`,
+    `| Planted mismatch recall | ${percentage([...recallByType.values()].reduce((sum, value) => sum + value.found, 0), allErrors.length)} |`,
+    `| False alerts | ${falseAlerts.length} |`,
+    "| Path A vs B disagreement | Not measured (Path A not run) |",
+    "| Path A model calls | 0 |",
+    `| Path B document calls | ${totalCallsB} |`,
+    `| Total extraction calls | ${totalCallsB} |`,
+    "| Cache hits | 0 (cache disabled; Path A not run) |",
+    `| Average seconds per document | ${totalCallsB ? (totalSeconds / totalCallsB).toFixed(2) : "0.00"} |`,
+    "",
+    "### Recall by planted error",
+    "",
+    "| Error type | Found | Total | Recall |",
+    "|---|---:|---:|---:|",
+  ];
+
+  if (recallByType.size === 0) lines.push("| None | 0 | 0 | Not applicable |");
+  for (const [type, counts] of [...recallByType.entries()].sort()) {
+    lines.push(`| ${type} | ${counts.found} | ${counts.total} | ${percentage(counts.found, counts.total)} |`);
+  }
+
+  lines.push(
+    "",
+    "### Field accuracy by fact and path",
+    "",
+    "| Fact | Path A | Path B | Merged |",
+    "|---|---|---:|---:|",
+  );
+  for (const [fact, counts] of [...factStats.entries()].sort()) {
+    const resultText = percentage(counts.matched, counts.total);
+    lines.push(`| ${fact} | Not run | ${resultText} | ${resultText} (single reader) |`);
+  }
+
+  lines.push("", "### Misses", "");
+  if (misses.length === 0) {
+    lines.push("None.");
+  } else {
+    lines.push("| Pack | Fact | Expected | Actual |", "|---|---|---|---|");
+    for (const miss of misses) {
+      lines.push(`| ${miss.packId} | ${miss.fact} | ${JSON.stringify(miss.expected)} | ${JSON.stringify(miss.actual)} |`);
+    }
+  }
+
+  lines.push("", "### False alerts", "");
+  if (falseAlerts.length === 0) {
+    lines.push("None.");
+  } else {
+    lines.push("| Pack | Rule | Values |", "|---|---|---|");
+    for (const alert of falseAlerts) {
+      lines.push(`| ${alert.packId} | ${alert.rule} | ${JSON.stringify(alert.values)} |`);
+    }
+  }
+  return lines;
+}
+
+async function main() {
+  if (modelConfig.useCache) {
+    throw new Error("Evaluation requires config/model.json useCache=false; disable cache before running.");
+  }
+
+  const mainManifest = JSON.parse(await fs.readFile(mainManifestPath, "utf8")) as Manifest;
+  const holdoutManifest = JSON.parse(await fs.readFile(holdoutManifestPath, "utf8")) as Manifest;
+  validateDatasetSplit(mainManifest, holdoutManifest);
+  const results = [
+    await evaluateDataset("Main set", mainManifestPath, mainManifest),
+    await evaluateDataset("Hold-out set", holdoutManifestPath, holdoutManifest),
+  ];
+  const modelId = modelConfig.model.trim() || "Not configured (Path B-only evaluation)";
+  const summaryLines = [
+    "# ExportReady Evaluation Results",
+    "",
+    `- Date (UTC): ${new Date().toISOString()}`,
+    `- Model ID: ${modelId}`,
+    "- Cache: OFF",
+    "- Evaluation scope: Path B OCR and deterministic rules; Path A is not run.",
+    "",
+    ...results.flatMap((result, index) => [
+      ...(index ? [""] : []),
+      ...renderDataset(result),
+    ]),
+  ];
+
+  const csvRows: unknown[][] = [["dataset", "record_type", "pack_id", "fact", "expected", "actual", "rule", "values"]];
+  const metricRows: unknown[][] = [["dataset", "metric", "value"]];
+  for (const result of results) {
+    const falseAlerts = result.packs.flatMap((pack) => pack.falseAlerts);
+    const misses = result.packs.flatMap((pack) => pack.misses);
+    const totalCallsB = result.packs.reduce((sum, pack) => sum + pack.callsB, 0);
+    const totalSeconds = result.packs.reduce((sum, pack) => sum + pack.seconds, 0);
+    for (const miss of misses) {
+      csvRows.push([result.name, "miss", miss.packId, miss.fact, miss.expected, miss.actual, "", ""]);
+    }
+    for (const alert of falseAlerts) {
+      csvRows.push([result.name, "false_alert", alert.packId, "", "", "", alert.rule, alert.values]);
+    }
+    metricRows.push(
+      [result.name, "path_a_calls", 0],
+      [result.name, "path_b_document_calls", totalCallsB],
+      [result.name, "total_extraction_calls", totalCallsB],
+      [result.name, "cache_hits", 0],
+      [result.name, "average_seconds_per_document", totalCallsB ? totalSeconds / totalCallsB : 0],
+      [result.name, "false_alerts", falseAlerts.length],
+    );
+  }
+
+  const outputDirectory = path.join(root, "eval", "out");
+  await fs.mkdir(outputDirectory, { recursive: true });
+  await fs.writeFile(path.join(outputDirectory, "results.md"), summaryLines.join("\n"), "utf8");
+  await fs.writeFile(path.join(outputDirectory, "results.csv"), csvRows.map((row) => row.map(csvEscape).join(",")).join("\n"), "utf8");
+  await fs.writeFile(path.join(outputDirectory, "metrics.csv"), metricRows.map((row) => row.map(csvEscape).join(",")).join("\n"), "utf8");
+  console.log(summaryLines.join("\n"));
 }
 
 function csvEscape(value: unknown): string {
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return `"${text.replace(/"/g, '""')}"`;
-}
-
-async function main() {
-  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8")) as Manifest;
-  const packResults = [];
-
-  for (const pack of manifest.packs) {
-    packResults.push(await processPack(pack));
-  }
-
-  const misses = packResults.flatMap((result) => result.misses);
-  const falseAlerts = packResults.flatMap((result) => result.falseAlerts);
-  const matched = packResults.reduce((sum, result) => sum + result.matchedPathB, 0);
-  const extracted = packResults.reduce((sum, result) => sum + result.extractedFacts, 0);
-  const extractionAccuracy = extracted ? matched / extracted : 0;
-
-  let plantedTotal = 0;
-  let plantedFound = 0;
-  const recallByType = new Map<string, { found: number; total: number }>();
-  for (let index = 0; index < manifest.packs.length; index += 1) {
-    const pack = manifest.packs[index];
-    const result = packResults[index];
-    for (const planted of pack.planted_errors) {
-      plantedTotal += 1;
-      const rule = errorToRule[planted.type];
-      if (rule && result.foundRules.has(rule)) plantedFound += 1;
-      const counts = recallByType.get(planted.type) ?? { found: 0, total: 0 };
-      counts.total += 1;
-      if (rule && result.foundRules.has(rule)) counts.found += 1;
-      recallByType.set(planted.type, counts);
-    }
-  }
-
-  const totalCallsA = packResults.reduce((sum, result) => sum + result.callsA, 0);
-  const totalCachedA = packResults.reduce((sum, result) => sum + result.cachedCallsA, 0);
-  const averageSeconds = packResults.length
-    ? packResults.reduce((sum, result) => sum + result.secondsPerDocument, 0) / packResults.length
-    : 0;
-
-  const factStats = new Map<string, { matched: number; total: number }>();
-  for (const result of packResults) {
-    for (const [fact, counts] of Object.entries(result.factStats)) {
-      const combined = factStats.get(fact) ?? { matched: 0, total: 0 };
-      combined.matched += counts.matched;
-      combined.total += counts.total;
-      factStats.set(fact, combined);
-    }
-  }
-
-  const summaryLines = [
-    "# ExportReady Evaluation Results",
-    "",
-    `Synthetic category: ${manifest.category}`,
-    `Pack count: ${manifest.packs.length}`,
-    "",
-    "| Metric | Result |",
-    "|---|---:|",
-    `| Field extraction accuracy (B / merged) | ${(extractionAccuracy * 100).toFixed(1)}% (${matched}/${extracted}) |`,
-    `| Planted mismatch recall | ${(plantedTotal ? plantedFound / plantedTotal * 100 : 0).toFixed(1)}% (${plantedFound}/${plantedTotal}) |`,
-    `| False alerts | ${falseAlerts.length} |`,
-    `| A versus B disagreement on wrong fields | 0 (Path A not enabled) |`,
-    `| Path A calls | ${totalCallsA} |`,
-    `| Path A cached calls | ${totalCachedA} |`,
-    `| Average seconds per document | ${averageSeconds.toFixed(2)} |`,
-  ];
-
-  summaryLines.push("", "## Recall by planted error", "", "| Error type | Found | Total | Recall |", "|---|---:|---:|---:|");
-  for (const [type, counts] of [...recallByType.entries()].sort()) {
-    summaryLines.push(`| ${type} | ${counts.found} | ${counts.total} | ${(counts.total ? counts.found / counts.total * 100 : 0).toFixed(1)}% |`);
-  }
-
-  summaryLines.push("", "## Extraction accuracy by fact", "", "| Fact | Matched | Total | Accuracy |", "|---|---:|---:|---:|");
-  for (const [fact, counts] of [...factStats.entries()].sort()) {
-    summaryLines.push(`| ${fact} | ${counts.matched} | ${counts.total} | ${(counts.total ? counts.matched / counts.total * 100 : 0).toFixed(1)}% |`);
-  }
-
-  summaryLines.push("", "## Extraction accuracy by path", "", "| Path | Matched | Total | Accuracy |", "|---|---:|---:|---:|",
-    `| A | 0 | 0 | Not enabled |`,
-    `| B | ${matched} | ${extracted} | ${(extractionAccuracy * 100).toFixed(1)}% |`,
-    `| Merged | ${matched} | ${extracted} | ${(extractionAccuracy * 100).toFixed(1)}% |`);
-
-  summaryLines.push("", "## Misses", "");
-  if (misses.length === 0) {
-    summaryLines.push("None.");
-  } else {
-    summaryLines.push("| Pack | Fact | Expected | Actual | Path |", "|---|---|---|---|---|");
-    for (const miss of misses) {
-      summaryLines.push(`| ${miss.packId} | ${miss.fact} | ${JSON.stringify(miss.expected)} | ${JSON.stringify(miss.actual)} | ${miss.path} |`);
-    }
-  }
-
-  summaryLines.push("", "## False alerts", "");
-  if (falseAlerts.length === 0) {
-    summaryLines.push("None.");
-  } else {
-    summaryLines.push("| Pack | Rule | Values |", "|---|---|---|");
-    for (const alert of falseAlerts) {
-      summaryLines.push(`| ${alert.packId} | ${alert.rule} | ${JSON.stringify(alert.values)} |`);
-    }
-  }
-
-  await fs.mkdir(path.join(root, "eval", "out"), { recursive: true });
-  await fs.writeFile(path.join(root, "eval", "out", "results.md"), summaryLines.join("\n"), "utf8");
-
-  const csvRows = [
-    ["pack_id", "fact", "expected", "actual", "path", "status"],
-  ];
-  for (const miss of misses) {
-    csvRows.push([miss.packId, miss.fact, JSON.stringify(miss.expected), JSON.stringify(miss.actual), miss.path, "miss"]);
-  }
-  for (const alert of falseAlerts) {
-    csvRows.push([alert.packId, "", "", JSON.stringify(alert.values), "rules", `false_alert:${alert.rule}`]);
-  }
-  await fs.writeFile(
-    path.join(root, "eval", "out", "results.csv"),
-    csvRows.map((row) => row.map(csvEscape).join(",")).join("\n"),
-    "utf8",
-  );
-
-  const metricRows: unknown[][] = [
-    ["metric", "value"],
-    ["field_extraction_accuracy", extractionAccuracy],
-    ["extraction_matched", matched],
-    ["extraction_total", extracted],
-    ["planted_mismatch_recall", plantedTotal ? plantedFound / plantedTotal : 0],
-    ["planted_mismatch_found", plantedFound],
-    ["planted_mismatch_total", plantedTotal],
-    ["false_alerts", falseAlerts.length],
-    ["path_a_calls", totalCallsA],
-    ["path_a_cached_calls", totalCachedA],
-    ["average_seconds_per_document", averageSeconds],
-  ];
-  await fs.writeFile(
-    path.join(root, "eval", "out", "metrics.csv"),
-    metricRows.map((row) => row.map(csvEscape).join(",")).join("\n"),
-    "utf8",
-  );
-
-  console.log(summaryLines.join("\n"));
 }
 
 main().catch((error) => {
