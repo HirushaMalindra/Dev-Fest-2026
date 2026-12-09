@@ -4,19 +4,9 @@ import { createHash } from "node:crypto";
 import { getRequestErrorStatus, getServerContext } from "../../../../../src/lib/db/server";
 import { processDocument } from "../../../../../src/lib/pipeline";
 import { documentProcessingQueue } from "../../../../../src/lib/document-queue";
+import { inferDocumentType } from "../../../../../src/lib/services/documents";
 
 const docTypeSchema = z.enum(["invoice", "packing_list", "bill_of_lading", "air_waybill", "purchase_order", "certificate", "unknown"]);
-
-function inferDocType(fileName: string): z.infer<typeof docTypeSchema> {
-  const name = fileName.toLowerCase();
-  if (name.includes("invoice")) return "invoice";
-  if (name.includes("packing") || name.includes("packlist")) return "packing_list";
-  if (name.includes("bill") || name.includes("lading") || name.includes("bol")) return "bill_of_lading";
-  if (name.includes("airway") || name.includes("awb")) return "air_waybill";
-  if (name.includes("purchase")) return "purchase_order";
-  if (name.includes("certificate") || name.includes("cert")) return "certificate";
-  return "unknown";
-}
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -58,7 +48,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const previousDocumentId = form.get("previous_document_id")?.toString();
     const requestedType = form.get("doc_type")?.toString();
-    let docType = requestedType ? docTypeSchema.parse(requestedType) : inferDocType(file.name);
+    let docType = requestedType ? docTypeSchema.parse(requestedType) : inferDocumentType(file.name);
     if (previousDocumentId) {
       const { data: previous, error: previousError } = await context.supabase
         .from("documents")

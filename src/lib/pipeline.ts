@@ -1,13 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { getModelConfig } from "./config";
-import { extractDocument, extractionToClaims } from "./ai/gemini";
-import { explainIssue } from "./ai/explain";
-import { extractPathB } from "./extract/pathB";
-import { canonicalValue, mergeClaims, type LedgerClaim } from "./extract/merge";
-import { exportRules, type RuleContext } from "./rules/rules";
-import { createDiscrepancyRecord, groupIssues, type RoutingClaim } from "./rules/route";
-import { getRequiredDocumentTypes } from "./checklist";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { LedgerClaim } from "./extract/merge";
+import { readPathAClaims } from "./services/extraction";
+import { runExportReadyWorkflow, type ExportReadyWorkflowState } from "../../agents/runner";
+
+export { hasGeminiModel } from "./services/extraction";
 
 export interface PipelineDocument {
   id: string;
@@ -27,20 +24,32 @@ export interface PipelineResult {
   error?: string;
 }
 
-const documentRanking = [
-  "shipment_profile",
-  "purchase_order",
-  "commercial_invoice",
-  "packing_list",
-  "bill_of_lading",
-];
-
-export function hasGeminiModel(): boolean {
-  try {
-    return Boolean(getModelConfig().model.trim());
-  } catch {
-    return false;
-  }
+function toLedgerClaims(
+  rows: Array<Record<string, unknown>>,
+  organisationId: string,
+  shipmentId: string,
+  documentTypes: Map<string, string>,
+): LedgerClaim[] {
+  return rows.map((row) => ({
+    id: String(row.id),
+    organisation_id: organisationId,
+    shipment_id: shipmentId,
+    document_id: typeof row.document_id === "string" ? row.document_id : undefined,
+    document_type: typeof row.document_id === "string" ? documentTypes.get(row.document_id) : undefined,
+    fact: String(row.fact),
+    raw_text: typeof row.raw_text === "string" ? row.raw_text : null,
+    value: row.value,
+    unit: typeof row.unit === "string" ? row.unit : null,
+    page: typeof row.page === "number" ? row.page : null,
+    snippet: typeof row.snippet === "string" ? row.snippet : null,
+    confidence: typeof row.confidence === "number" ? row.confidence : null,
+    path: row.path as LedgerClaim["path"],
+    model_id: typeof row.model_id === "string" ? row.model_id : null,
+    status: row.status as LedgerClaim["status"],
+    confirmed_by: typeof row.confirmed_by === "string" ? row.confirmed_by : null,
+    singleReader: row.single_reader === true,
+    cache_hit: row.cache_hit === true,
+  }));
 }
 
 export async function processDocument(
@@ -71,71 +80,76 @@ export async function processDocument(
       .eq("organisation_id", document.organisation_id);
     if (hashError) throw new Error(hashError.message);
 
-    const pathB = await extractPathB(bytes, document.mime_type);
-    const claimsB: LedgerClaim[] = pathB.map((claim) => ({
-      organisation_id: document.organisation_id,
-      shipment_id: document.shipment_id,
-      document_id: document.id,
-      document_type: document.doc_type,
-      fact: claim.fact,
-      raw_text: claim.raw_text,
-      value: claim.value,
-      unit: claim.unit,
-      page: claim.page,
-      snippet: claim.snippet,
-      confidence: claim.confidence,
-      path: "B",
-      model_id: null,
-      status: "proposed",
-      cache_hit: false,
+    const [documentsResult, claimsResult] = await Promise.all([
+      supabase
+        .from("documents")
+        .select("id,doc_type,mime_type,superseded")
+        .eq("shipment_id", document.shipment_id)
+        .eq("organisation_id", document.organisation_id),
+      supabase
+        .from("claims")
+        .select("id,document_id,fact,raw_text,value,unit,page,snippet,confidence,path,model_id,status,confirmed_by,single_reader,cache_hit")
+        .eq("shipment_id", document.shipment_id)
+        .eq("organisation_id", document.organisation_id),
+    ]);
+    if (documentsResult.error) throw new Error(documentsResult.error.message);
+    if (claimsResult.error) throw new Error(claimsResult.error.message);
+
+    const documentTypes = new Map(
+      (documentsResult.data ?? []).map((item) => [item.id, item.doc_type]),
+    );
+    const retainedClaims = toLedgerClaims(
+      (claimsResult.data ?? []).filter(
+        (claim) => claim.document_id !== document.id || claim.path === "M",
+      ),
+      document.organisation_id,
+      document.shipment_id,
+      documentTypes,
+    );
+    const workflowDocuments = (documentsResult.data ?? []).map((item) => ({
+      id: item.id,
+      doc_type: item.doc_type,
+      mime_type: item.id === document.id ? document.mime_type : item.mime_type,
+      superseded: item.superseded,
+      ...(item.id === document.id
+        ? { pdf_base64: Buffer.from(bytes).toString("base64") }
+        : {}),
     }));
 
-    let claimsA: LedgerClaim[] = [];
-    let extractionCacheHit = false;
-    let pathAError: string | null = null;
-    if (hasGeminiModel()) {
-      let retryStateError: Error | null = null;
-      try {
-        const outcome = await extractDocument(bytes, document.mime_type, {
-          onRetry: async (nextAttempt, maxAttempts) => {
+    const workflowState = await runExportReadyWorkflow(
+      {
+        organisationId: document.organisation_id,
+        shipmentId: document.shipment_id,
+        documents: workflowDocuments,
+        manual_claims: retainedClaims,
+      },
+      {
+        pathAReader: async (workflowDocument, organisationId) => readPathAClaims(
+          Buffer.from(workflowDocument.pdf_base64 ?? "", "base64"),
+          workflowDocument.mime_type ?? document.mime_type,
+          {
+            organisation_id: organisationId,
+            shipment_id: document.shipment_id,
+            document_id: workflowDocument.id,
+            document_type: workflowDocument.doc_type,
+          },
+          async (nextAttempt, maxAttempts) => {
             const { error } = await supabase
               .from("documents")
               .update({
                 processing_error: `waiting for API quota, retrying (attempt ${nextAttempt} of ${maxAttempts})`,
               })
-              .eq("id", document.id)
-              .eq("organisation_id", document.organisation_id);
-            if (error) {
-              retryStateError = new Error(error.message);
-              throw retryStateError;
-            }
+              .eq("id", workflowDocument.id)
+              .eq("organisation_id", organisationId);
+            if (error) throw new Error(error.message);
           },
-        });
-        if (outcome.status === "ok") {
-          extractionCacheHit = outcome.cached;
-          claimsA = extractionToClaims(outcome.data, outcome.model_id, {
-            shipment_id: document.shipment_id,
-            document_id: document.id,
-            organisation_id: document.organisation_id,
-          }).map((claim) => ({
-            ...claim,
-            document_type: document.doc_type,
-            cache_hit: outcome.cached,
-          }));
-        } else {
-          pathAError = outcome.error;
-        }
-      } catch (error) {
-        if (retryStateError) throw retryStateError;
-        if (!(error instanceof Error) || !error.message.startsWith("Gemini API request failed:")) {
-          throw error;
-        }
-        pathAError = error instanceof Error ? error.message : String(error);
-      }
-    }
+        ),
+      },
+    );
 
-    const merged = mergeClaims(claimsA, claimsB);
-    const rows = merged.map((claim) => ({
+    const documentClaims = (workflowState.merged_claims ?? [])
+      .filter((claim) => claim.document_id === document.id && claim.path !== "M");
+    const rows = documentClaims.map((claim) => ({
       organisation_id: document.organisation_id,
       shipment_id: document.shipment_id,
       document_id: document.id,
@@ -160,13 +174,19 @@ export async function processDocument(
       if (error) throw new Error(error.message);
     }
 
+    const extractionCacheHit = (workflowState.path_a_claims ?? [])
+      .some((claim) => claim.cache_hit === true);
     const { error: auditError } = await supabase.from("audit_events").insert({
       organisation_id: document.organisation_id,
       action: "document.processed",
       entity: "documents",
       entity_id: document.id,
       before: null,
-      after: { claimCount: rows.length, sha256, pathAError },
+      after: {
+        claimCount: rows.length,
+        sha256,
+        pathAError: workflowState.path_a_error ?? null,
+      },
       cache_hit: extractionCacheHit,
     });
     if (auditError) throw new Error(auditError.message);
@@ -178,7 +198,12 @@ export async function processDocument(
       .eq("organisation_id", document.organisation_id);
     if (readyError) throw new Error(readyError.message);
 
-    await runChecks(supabase, document.shipment_id, document.organisation_id);
+    await runChecks(
+      supabase,
+      document.shipment_id,
+      document.organisation_id,
+      workflowState,
+    );
     return { documentId: document.id, status: "ready", claimCount: rows.length };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -198,6 +223,7 @@ export async function runChecks(
   supabase: SupabaseClient,
   shipmentId: string,
   organisationId: string,
+  completedWorkflow?: ExportReadyWorkflowState,
 ): Promise<{ runId: string; checkCount: number; issueCount: number }> {
   const runId = randomUUID();
   const { error: runInsertError } = await supabase.from("check_runs").insert({
@@ -209,154 +235,123 @@ export async function runChecks(
   if (runInsertError) throw new Error(runInsertError.message);
 
   try {
-  const { data: documents, error: documentsError } = await supabase
-    .from("documents")
-    .select("id,doc_type,superseded")
-    .eq("shipment_id", shipmentId)
-    .eq("organisation_id", organisationId);
-  if (documentsError) throw new Error(documentsError.message);
+    let workflowState = completedWorkflow;
+    if (!workflowState) {
+      const [documentsResult, claimsResult] = await Promise.all([
+        supabase
+          .from("documents")
+          .select("id,doc_type,superseded")
+          .eq("shipment_id", shipmentId)
+          .eq("organisation_id", organisationId),
+        supabase
+          .from("claims")
+          .select("id,document_id,fact,raw_text,value,unit,page,snippet,confidence,path,model_id,status,confirmed_by,single_reader,cache_hit")
+          .eq("shipment_id", shipmentId)
+          .eq("organisation_id", organisationId),
+      ]);
+      if (documentsResult.error) throw new Error(documentsResult.error.message);
+      if (claimsResult.error) throw new Error(claimsResult.error.message);
 
-  const { data: claimRows, error: claimsError } = await supabase
-    .from("claims")
-    .select("id,document_id,fact,raw_text,value,unit,page,snippet,confidence,path,model_id,status,confirmed_by")
-    .eq("shipment_id", shipmentId)
-    .eq("organisation_id", organisationId);
-  if (claimsError) throw new Error(claimsError.message);
+      const documentTypes = new Map(
+        (documentsResult.data ?? []).map((item) => [item.id, item.doc_type]),
+      );
+      const claims = toLedgerClaims(
+        (claimsResult.data ?? []) as Array<Record<string, unknown>>,
+        organisationId,
+        shipmentId,
+        documentTypes,
+      );
+      workflowState = await runExportReadyWorkflow({
+        organisationId,
+        shipmentId,
+        documents: documentsResult.data ?? [],
+        path_a_claims: [],
+        path_b_claims: [],
+        manual_claims: claims,
+      });
+    }
 
-  const documentTypes = new Map((documents ?? []).map((document) => [document.id, document.doc_type]));
-  const claims: LedgerClaim[] = (claimRows ?? []).map((row) => ({
-    id: row.id,
-    organisation_id: organisationId,
-    shipment_id: shipmentId,
-    document_id: row.document_id,
-    document_type: documentTypes.get(row.document_id),
-    fact: row.fact,
-    raw_text: row.raw_text,
-    value: row.value,
-    unit: row.unit,
-    page: row.page,
-    snippet: row.snippet,
-    confidence: row.confidence,
-    path: row.path,
-    model_id: row.model_id,
-    status: row.status,
-    confirmed_by: row.confirmed_by,
-  }));
+    const checks = workflowState.checks ?? [];
+    const issues = workflowState.issues ?? [];
+    const explanations = workflowState.explained_issues ?? [];
+    const explanationErrors = workflowState.explanation_errors ?? [];
 
-  const canonicalValues: Record<string, unknown> = {};
-  const facts = new Set(claims.map((claim) => claim.fact));
-  for (const fact of facts) {
-    const canonical = canonicalValue(fact, claims, documentRanking);
-    if (canonical.value !== null) canonicalValues[fact] = canonical.value;
-  }
+    if (checks.length > 0) {
+      const checkRows = checks.map((check) => ({
+        organisation_id: organisationId,
+        shipment_id: shipmentId,
+        fact: check.fact,
+        result: check.status,
+        severity: check.severity,
+        rule_code: check.ruleId,
+        explanation: JSON.stringify(check.valuesCompared),
+        run_id: runId,
+      }));
+      const { error } = await supabase.from("checks").insert(checkRows);
+      if (error) throw new Error(error.message);
+    }
 
-  const presentDocuments = [...new Set((documents ?? [])
-    .filter((document) => !document.superseded)
-    .map((document) => document.doc_type))];
-  const ruleContext: RuleContext = {
-    canonicalValues,
-    claims,
-    requiredDocuments: getRequiredDocumentTypes(),
-    presentDocuments,
-  };
-  const ruleResults = exportRules.map((rule) => ({
-    ruleId: rule.id,
-    fact: rule.facts[0],
-    facts: rule.facts,
-    ...rule.comparator(ruleContext),
-  }));
+    const { error: clearIssuesError } = await supabase.from("issues").delete()
+      .eq("shipment_id", shipmentId).eq("organisation_id", organisationId);
+    if (clearIssuesError) throw new Error(clearIssuesError.message);
 
-  if (ruleResults.length > 0) {
-    const checkRows = ruleResults.map((check) => ({
-      organisation_id: organisationId,
-      shipment_id: shipmentId,
-      fact: check.fact,
-      result: check.status,
-      severity: check.severity,
-      rule_code: check.ruleId,
-      explanation: JSON.stringify(check.valuesCompared),
-      run_id: runId,
-    }));
-    const { error } = await supabase.from("checks").insert(checkRows);
-    if (error) throw new Error(error.message);
-  }
-
-  const { error: clearIssuesError } = await supabase.from("issues").delete()
-    .eq("shipment_id", shipmentId).eq("organisation_id", organisationId);
-  if (clearIssuesError) throw new Error(clearIssuesError.message);
-  const groups = groupIssues(ruleResults);
-  for (const group of groups) {
-    const routingClaims: RoutingClaim[] = claims.map((claim) => ({
-      fact: claim.fact,
-      document_id: claim.document_id,
-      document_type: claim.document_type,
-      value: claim.value,
-      unit: claim.unit,
-      page: claim.page,
-      status: claim.status,
-    }));
-    const discrepancy = createDiscrepancyRecord({ ...group, canonicalClaim: undefined }, routingClaims);
-
-    let explanation: string | null = null;
-    let explanationError: string | null = null;
-    let explanationCacheHit = false;
-    if (hasGeminiModel()) {
-      try {
-        const ai = await explainIssue(discrepancy);
-        if (ai.status === "ok") {
-          explanation = JSON.stringify(ai.data);
-          explanationCacheHit = ai.cached;
-        } else {
-          explanationError = ai.error;
-        }
-      } catch (error) {
-        explanationError = error instanceof Error ? error.message : String(error);
+    for (const issue of issues) {
+      const explanationResult = explanations.find(
+        (explanation) => explanation.rule === issue.record.rule,
+      );
+      const explanationError = explanationErrors.find(
+        (failure) => failure.rule === issue.record.rule,
+      )?.error ?? null;
+      const explanation = explanationResult
+        ? JSON.stringify({
+            summary: explanationResult.summary,
+            why_it_matters: explanationResult.why_it_matters,
+            suggested_action: explanationResult.suggested_action,
+          })
+        : null;
+      const { data: insertedIssue, error: issueError } = await supabase.from("issues").insert({
+        organisation_id: organisationId,
+        shipment_id: shipmentId,
+        severity: issue.severity,
+        status: "open",
+        suggested_fix_document: issue.suggested_fix_document,
+        explanation,
+        cache_hit: explanationResult?.cached ?? false,
+      }).select("id").single();
+      if (issueError) throw new Error(issueError.message);
+      if (explanation !== null || explanationError !== null) {
+        const { error: explanationAuditError } = await supabase.from("audit_events").insert({
+          organisation_id: organisationId,
+          action: explanationError ? "issue.explanation_failed" : "issue.explanation_generated",
+          entity: "issues",
+          entity_id: insertedIssue.id,
+          before: null,
+          after: explanationError ? { error: explanationError } : { explanation },
+          cache_hit: explanationResult?.cached ?? false,
+        });
+        if (explanationAuditError) throw new Error(explanationAuditError.message);
       }
     }
 
-    const { data: issue, error: issueError } = await supabase.from("issues").insert({
+    const { error: checkAuditError } = await supabase.from("audit_events").insert({
       organisation_id: organisationId,
-      shipment_id: shipmentId,
-      severity: group.severity,
-      status: "open",
-      suggested_fix_document: discrepancy.suggested_fix_document,
-      explanation,
-      cache_hit: explanationCacheHit,
-    }).select("id").single();
-    if (issueError) throw new Error(issueError.message);
-    if (explanation !== null || explanationError !== null) {
-      const { error: explanationAuditError } = await supabase.from("audit_events").insert({
-        organisation_id: organisationId,
-        action: explanationError ? "issue.explanation_failed" : "issue.explanation_generated",
-        entity: "issues",
-        entity_id: issue.id,
-        before: null,
-        after: explanationError ? { error: explanationError } : { explanation },
-        cache_hit: explanationCacheHit,
-      });
-      if (explanationAuditError) throw new Error(explanationAuditError.message);
-    }
-  }
+      action: "shipment.checked",
+      entity: "shipments",
+      entity_id: shipmentId,
+      before: null,
+      after: { runId, checkCount: checks.length, issueCount: issues.length },
+    });
+    if (checkAuditError) throw new Error(checkAuditError.message);
 
-  const { error: checkAuditError } = await supabase.from("audit_events").insert({
-    organisation_id: organisationId,
-    action: "shipment.checked",
-    entity: "shipments",
-    entity_id: shipmentId,
-    before: null,
-    after: { runId, checkCount: ruleResults.length, issueCount: groups.length },
-  });
-  if (checkAuditError) throw new Error(checkAuditError.message);
+    const { error: completeError } = await supabase.from("check_runs").update({
+      status: "completed",
+      check_count: checks.length,
+      issue_count: issues.length,
+      completed_at: new Date().toISOString(),
+    }).eq("run_id", runId).eq("organisation_id", organisationId);
+    if (completeError) throw new Error(completeError.message);
 
-  const { error: completeError } = await supabase.from("check_runs").update({
-    status: "completed",
-    check_count: ruleResults.length,
-    issue_count: groups.length,
-    completed_at: new Date().toISOString(),
-  }).eq("run_id", runId).eq("organisation_id", organisationId);
-  if (completeError) throw new Error(completeError.message);
-
-  return { runId, checkCount: ruleResults.length, issueCount: groups.length };
+    return { runId, checkCount: checks.length, issueCount: issues.length };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const { error: failUpdateError } = await supabase.from("check_runs").update({

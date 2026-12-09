@@ -4,8 +4,6 @@ import {
   createExplainerAgent,
   createExportReadyWorkflow,
   createExtractionAgent,
-  DOCUMENT_RANKING,
-  FACT_KEYS,
 } from "../agents/agent";
 import { getAdkModelSettings } from "../agents/model_config";
 import {
@@ -14,9 +12,9 @@ import {
   EXTRACTION_ALLOWED_TOOLS,
   OrganisationAccessError,
 } from "../agents/tools";
-import { canonicalValue, mergeClaims, type LedgerClaim } from "../src/lib/extract/merge";
-import { groupIssues, suggestFix } from "../src/lib/rules/route";
-import { exportRules, runExportRules } from "../src/lib/rules/rules";
+import { type LedgerClaim } from "../src/lib/extract/merge";
+import { evaluateShipmentChecks } from "../src/lib/services/checks";
+import { mergeReaderClaims } from "../src/lib/services/merge";
 
 const ORG_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -88,7 +86,7 @@ async function runWorkflowWithState(
     sessionId: session.id,
     newMessage: { role: "user", parts: [{ text: "Run readiness pipeline" }] },
   })) {
-    // consume stream to completion
+    void _event;
   }
 
   return runner.sessionService.getSession({
@@ -161,7 +159,7 @@ describe("ADK workflow evaluation cases", () => {
     expect(finalSession?.state.iteration_count).toBe(1);
   });
 
-  it("Case 2 (one_planted_mismatch): matches plain pipeline issues and suggested fix", async () => {
+  it("Case 2 (one_planted_mismatch): matches direct services for claims and issues", async () => {
     const claimsA = [
       ...baseDocClaims("doc-inv", "commercial_invoice"),
       ...baseDocClaims("doc-pl", "packing_list", { package_count: 45 }),
@@ -170,39 +168,23 @@ describe("ADK workflow evaluation cases", () => {
     const claimsB = claimsA.map((c) => ({ ...c, path: "B" as const, model_id: null }));
 
     const finalSession = await runWorkflowWithState(claimsA, claimsB);
-    const adkIssues = (finalSession?.state.issues as Array<{
-      facts: string[];
-      suggested_fix_document: string | null;
-      confidence: string;
-    }>) ?? [];
-
-    // Compare against plain pipeline
-    const merged = mergeClaims(claimsA, claimsB);
-    const canonical: Record<string, unknown> = {};
-    for (const fact of FACT_KEYS) {
-      canonical[fact] = canonicalValue(fact, merged, DOCUMENT_RANKING).value;
-    }
-    const plainChecks = runExportRules({
-      canonicalValues: canonical,
-      claims: merged,
+    const direct = mergeReaderClaims(claimsA, claimsB);
+    const directEvaluation = evaluateShipmentChecks({
+      claims: direct.mergedClaims,
+      documents: [
+        { id: "doc-inv", doc_type: "commercial_invoice" },
+        { id: "doc-pl", doc_type: "packing_list" },
+        { id: "doc-bol", doc_type: "bill_of_lading" },
+      ],
       presentDocuments: ["commercial_invoice", "packing_list", "bill_of_lading"],
     });
-    const factsByRuleId = new Map(exportRules.map((rule) => [rule.id, rule.facts]));
-    const plainIssues = groupIssues(
-      plainChecks.map((c) => ({
-        ...c,
-        facts: factsByRuleId.get(c.ruleId) ?? [],
-      })),
-    ).map((issue) => ({
-      ...issue,
-      fix: suggestFix(issue, merged),
-    }));
+    const adkClaims = finalSession?.state.merged_claims as LedgerClaim[];
+    const adkIssues = finalSession?.state.issues;
 
-    expect(adkIssues.length).toBe(plainIssues.length);
-    expect(adkIssues[0].facts).toEqual(plainIssues[0].facts);
-    expect(adkIssues[0].suggested_fix_document).toBe(plainIssues[0].fix.suggested_fix_document);
-    expect(adkIssues[0].suggested_fix_document).toBe("doc-pl");
-    expect(adkIssues[0].confidence).toBe("high");
+    expect(adkClaims).toEqual(direct.mergedClaims);
+    expect(adkIssues).toEqual(directEvaluation.issues);
+    expect(directEvaluation.issues[0]?.suggested_fix_document).toBe("doc-pl");
+    expect(directEvaluation.issues[0]?.confidence).toBe("high");
   });
 
   it("Case 3 (disputed_weight): marks A vs B weight disagreement as disputed and clears canonical value", async () => {
