@@ -16,14 +16,14 @@ const DEFAULT_CACHE_KIND = "extract";
 const MAX_RETRY_ATTEMPTS = 3;
 const BASE_BACKOFF_MS = 1000;
 
-export interface AiCacheAdapter {
+export interface AiCacheAdapter<T = unknown> {
   get(fileSha256: string, kind: string, modelId: string): Promise<unknown | null>;
-  set(fileSha256: string, kind: string, modelId: string, response: ExtractionResult): Promise<void>;
+  set(fileSha256: string, kind: string, modelId: string, response: T): Promise<void>;
 }
 
 export interface ExtractDocumentOptions {
   kind?: string;
-  cache?: AiCacheAdapter;
+  cache?: AiCacheAdapter<ExtractionResult>;
   apiKey?: string;
   modelId?: string;
   systemPrompt?: string;
@@ -35,7 +35,7 @@ export interface ExtractDocumentOptions {
   }) => Promise<{ text?: string | null }>;
 }
 
-function createSupabaseCacheAdapter(): AiCacheAdapter | null {
+export function createSupabaseCacheAdapter<T = unknown>(): AiCacheAdapter<T> | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!url || !serviceKey) {
@@ -75,7 +75,7 @@ function createSupabaseCacheAdapter(): AiCacheAdapter | null {
   };
 }
 
-function computeSha256(bytes: Uint8Array): string {
+export function computeSha256(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
@@ -108,7 +108,7 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function callWithBackoff<T>(
+export async function callWithBackoff<T>(
   fn: () => Promise<T>,
   baseBackoffMs: number,
 ): Promise<T> {
