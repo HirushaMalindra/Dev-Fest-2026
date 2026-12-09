@@ -35,7 +35,7 @@ Requirements: Node.js (current LTS), npm, and a Supabase project.
    ```
 
 2. Copy `.env.example` to `.env.local` (PowerShell: `Copy-Item .env.example .env.local`; macOS/Linux: `cp .env.example .env.local`). Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`. Keep the service-role key private and server-side.
-3. In the Supabase SQL Editor, run `supabase/schema.sql`, then `supabase/seed.sql`. The seed creates a local owner (`local-owner@exportready.local` / `exportready-local-only`) and three starter shipments. Change the local password before exposing any environment beyond local evaluation.
+3. In a Supabase **development/test project**, run `supabase/schema.sql`, then `supabase/seed.sql`. Do not run the local seed in production. The schema grants table privileges to `authenticated` and relies on row-level security policies to restrict access; the seed creates a local owner (`local-owner@exportready.local` / `exportready-local-only`) and three starter shipments. Change the local password before exposing any environment beyond local evaluation. If the schema already exists and the app reports `permission denied for table profiles`, run only the table-grant block near the RLS policies in `supabase/schema.sql`; do not rerun the seed.
 4. To enable Gemini Path A, set `GEMINI_API_KEY` in `.env.local` and set `model` in `config/model.json` to a Gemini model ID available to your key. Keep `useCache` set to `false` for evaluation and recording.
 5. Start the app:
 

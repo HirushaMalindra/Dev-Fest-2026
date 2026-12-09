@@ -498,6 +498,19 @@ create policy ai_cache_service_only on public.ai_cache for all to service_role
   using (true)
   with check (true);
 
+-- SQL privileges permit table access; the policies above still restrict rows and writes.
+grant usage on schema public to authenticated, service_role;
+grant select on public.organisations, public.profiles, public.shipments,
+  public.shipment_parties, public.documents, public.claims, public.check_runs,
+  public.checks, public.issues, public.tasks, public.approvals, public.audit_events
+  to authenticated;
+grant update on public.organisations to authenticated;
+grant insert, update, delete on public.shipments, public.shipment_parties,
+  public.documents, public.claims, public.check_runs, public.checks,
+  public.issues, public.tasks, public.approvals to authenticated;
+grant insert on public.audit_events to authenticated;
+grant all privileges on all tables in schema public to service_role;
+
 create or replace function public.prevent_audit_mutation()
 returns trigger
 language plpgsql
