@@ -6,6 +6,7 @@ Generates 15 synthetic Ceylon Tea export packs (`PACK-001` to `PACK-015`) in `sy
 - 3 randomized visual layouts per document type
 - 5 clean packs and 10 packs with 1–2 planted errors covering all 10 error types
 - 4 packs with scan noise (slight rotation, blur, grey background) saved as image-only PDFs
+- `synthetic/out/scanned-invoice.png`, a synthetic scanned invoice used to test direct image uploads through both readers
 - `synthetic/out/manifest.json`
 
 ## Regenerate Everything

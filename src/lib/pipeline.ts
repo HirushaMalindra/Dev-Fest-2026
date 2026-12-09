@@ -13,6 +13,7 @@ export interface PipelineDocument {
   organisation_id: string;
   shipment_id: string;
   storage_path: string;
+  mime_type: string;
   doc_type: string;
   sha256: string | null;
   attempt_count: number;
@@ -69,7 +70,7 @@ export async function processDocument(
       .eq("organisation_id", document.organisation_id);
     if (hashError) throw new Error(hashError.message);
 
-    const pathB = await extractPathB(bytes);
+    const pathB = await extractPathB(bytes, document.mime_type);
     const claimsB: LedgerClaim[] = pathB.map((claim) => ({
       organisation_id: document.organisation_id,
       shipment_id: document.shipment_id,
@@ -94,7 +95,7 @@ export async function processDocument(
     if (hasGeminiModel()) {
       let retryStateError: Error | null = null;
       try {
-        const outcome = await extractDocument(bytes, "application/pdf", {
+        const outcome = await extractDocument(bytes, document.mime_type, {
           onRetry: async (nextAttempt, maxAttempts) => {
             const { error } = await supabase
               .from("documents")

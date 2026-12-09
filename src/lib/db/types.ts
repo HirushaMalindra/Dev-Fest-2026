@@ -76,6 +76,7 @@ export const documentSchema = z.object({
   organisation_id: z.string().uuid(),
   shipment_id: z.string().uuid(),
   storage_path: z.string().min(1),
+  mime_type: z.enum(["application/pdf", "image/jpeg", "image/png"]).default("application/pdf"),
   doc_type: z.string().min(1),
   version: z.number().int().positive(),
   superseded: z.boolean(),

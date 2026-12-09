@@ -21,7 +21,7 @@ export async function POST(
       .eq("shipment_id", id)
       .eq("organisation_id", context.organisationId)
       .eq("processing_status", "failed")
-      .select("id,organisation_id,shipment_id,storage_path,doc_type,sha256,attempt_count")
+      .select("id,organisation_id,shipment_id,storage_path,mime_type,doc_type,sha256,attempt_count")
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!document) return NextResponse.json({ error: "Failed document not found" }, { status: 404 });

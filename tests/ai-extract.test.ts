@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { callWithBackoff, extractDocument, extractionToClaims, type AiCacheAdapter } from "../src/lib/ai/gemini";
 import { getExtractionJsonSchema, type ExtractionResult } from "../src/lib/ai/schemas";
@@ -177,5 +179,23 @@ describe("Path A Gemini extraction", () => {
       model_id: "gemini-test",
       status: "proposed",
     });
+  });
+
+  it("sends a synthetic scanned PNG to Gemini with its image MIME type", async () => {
+    const imageBytes = readFileSync(path.join(process.cwd(), "synthetic", "out", "scanned-invoice.png"));
+    let requestContents: unknown;
+
+    const outcome = await extractDocument(imageBytes, "image/png", {
+      modelId: "gemini-test",
+      systemPrompt: "test",
+      cache: makeMemoryCache(),
+      generateContent: async (params) => {
+        requestContents = params.contents;
+        return { text: JSON.stringify(SAMPLE_RESULT) };
+      },
+    });
+
+    expect(outcome.status).toBe("ok");
+    expect(JSON.stringify(requestContents)).toContain('"mimeType":"image/png"');
   });
 });

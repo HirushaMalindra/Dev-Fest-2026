@@ -10,6 +10,7 @@ import { diffLatestCheckRuns } from "../../../src/lib/check-diff";
 const documentStatusSchema = z.object({
   id: z.string().uuid(),
   doc_type: z.string(),
+  mime_type: z.enum(["application/pdf", "image/jpeg", "image/png"]),
   version: z.number().int().positive(),
   superseded: z.boolean(),
   processing_status: z.enum(["queued", "reading", "ready", "failed"]),
@@ -237,10 +238,10 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
         <h2 className="font-bold text-slate-950">Upload a document</h2>
         <form onSubmit={uploadDocument} className="mt-4 flex flex-wrap items-end gap-3">
           <label className="min-w-0 flex-1 text-sm font-semibold text-slate-700">
-            PDF file
+            PDF, JPG, or PNG file
             <input
               type="file"
-              accept="application/pdf,.pdf"
+              accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"
               onChange={(event) => setFile(event.currentTarget.files?.[0] ?? null)}
               className="mt-2 block w-full rounded-md border border-slate-300 p-2 text-sm"
             />
@@ -299,7 +300,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
                       Upload new version
                       <input
                         type="file"
-                        accept="application/pdf,.pdf"
+                        accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"
                         disabled={uploading}
                         aria-label={`Upload new version of ${document.doc_type}`}
                         className="sr-only"

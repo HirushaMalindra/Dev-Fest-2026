@@ -24,7 +24,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const context = await getServerContext(request);
     const { data: documents, error } = await context.supabase
       .from("documents")
-      .select("id,doc_type,version,superseded,processing_status,processing_error,attempt_count,created_at")
+      .select("id,doc_type,mime_type,version,superseded,processing_status,processing_error,attempt_count,created_at")
       .eq("shipment_id", id)
       .eq("organisation_id", context.organisationId)
       .order("created_at", { ascending: true });
@@ -74,9 +74,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       docType = docTypeSchema.parse(previous.doc_type);
     }
 
-    const mimeType = file.type || "application/octet-stream";
-    if (!mimeType.startsWith("application/pdf")) {
-      throw new Error("Only PDF documents are accepted");
+    const extension = file.name.toLowerCase().split(".").pop();
+    const extensionMimeType = extension === "pdf"
+      ? "application/pdf"
+      : extension === "png"
+        ? "image/png"
+        : extension === "jpg" || extension === "jpeg"
+          ? "image/jpeg"
+          : null;
+    const mimeType = file.type || extensionMimeType;
+    if (!extensionMimeType || mimeType !== extensionMimeType) {
+      throw new Error("Upload a PDF, JPG, JPEG, or PNG with a matching file type");
     }
 
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -117,6 +125,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         p_previous_document_id: previousDocumentId,
         p_storage_path: storagePath,
         p_sha256: sha256,
+        p_mime_type: mimeType,
         p_created_by: context.userId,
       })
       : await context.supabase
@@ -125,6 +134,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         organisation_id: context.organisationId,
         shipment_id: id,
         storage_path: storagePath,
+        mime_type: mimeType,
         doc_type: docType,
         version: 1,
         superseded: false,
@@ -162,6 +172,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         organisation_id: context.organisationId,
         shipment_id: id,
         storage_path: storagePath,
+        mime_type: mimeType,
         doc_type: docType,
         sha256,
         attempt_count: document.attempt_count,

@@ -71,6 +71,7 @@ create table if not exists public.documents (
   organisation_id uuid not null references public.organisations(id) on delete cascade,
   shipment_id uuid not null references public.shipments(id) on delete cascade,
   storage_path text not null,
+  mime_type text not null default 'application/pdf' check (mime_type in ('application/pdf', 'image/jpeg', 'image/png')),
   doc_type text not null,
   version integer not null default 1,
   superseded boolean not null default false,
@@ -90,6 +91,10 @@ update public.documents set processing_status = 'queued' where processing_status
 alter table public.documents add constraint documents_processing_status_check
   check (processing_status in ('queued', 'reading', 'ready', 'failed'));
 alter table public.documents add column if not exists attempt_count integer not null default 0;
+alter table public.documents add column if not exists mime_type text not null default 'application/pdf';
+alter table public.documents drop constraint if exists documents_mime_type_check;
+alter table public.documents add constraint documents_mime_type_check
+  check (mime_type in ('application/pdf', 'image/jpeg', 'image/png'));
 alter table public.documents drop constraint if exists documents_attempt_count_nonnegative;
 alter table public.documents add constraint documents_attempt_count_nonnegative check (attempt_count >= 0);
 
@@ -99,6 +104,7 @@ create or replace function public.create_document_version(
   p_previous_document_id uuid,
   p_storage_path text,
   p_sha256 text,
+  p_mime_type text,
   p_created_by uuid
 )
 returns public.documents
@@ -125,11 +131,11 @@ begin
 
   insert into public.documents (
     organisation_id, shipment_id, storage_path, doc_type, version,
-    superseded, sha256, processing_status, attempt_count, created_by
+    mime_type, superseded, sha256, processing_status, attempt_count, created_by
   )
   values (
     p_organisation_id, p_shipment_id, p_storage_path, previous_document.doc_type,
-    previous_document.version + 1, false, p_sha256, 'queued', 0, p_created_by
+    previous_document.version + 1, p_mime_type, false, p_sha256, 'queued', 0, p_created_by
   )
   returning * into new_document;
 
@@ -137,9 +143,9 @@ begin
 end;
 $$;
 
-revoke all on function public.create_document_version(uuid, uuid, uuid, text, text, uuid)
+revoke all on function public.create_document_version(uuid, uuid, uuid, text, text, text, uuid)
   from public, anon, authenticated;
-grant execute on function public.create_document_version(uuid, uuid, uuid, text, text, uuid)
+grant execute on function public.create_document_version(uuid, uuid, uuid, text, text, text, uuid)
   to service_role;
 
 create table if not exists public.claims (
