@@ -11,6 +11,24 @@ begin
 end;
 $$;
 
+create table if not exists public.organisations (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null unique references public.organisations(id) deferrable initially deferred,
+  name text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.profiles (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  user_id uuid not null unique references auth.users(id) on delete cascade,
+  role text not null check (role in ('owner', 'documentation', 'viewer')),
+  display_name text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 create or replace function public.current_organisation_ids()
 returns setof uuid
 language sql
@@ -44,24 +62,6 @@ $$;
 
 revoke execute on function public.current_user_has_role(uuid, text[]) from public;
 grant execute on function public.current_user_has_role(uuid, text[]) to authenticated;
-
-create table if not exists public.organisations (
-  id uuid primary key default gen_random_uuid(),
-  organisation_id uuid not null unique references public.organisations(id) deferrable initially deferred,
-  name text not null,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
-create table if not exists public.profiles (
-  id uuid primary key default gen_random_uuid(),
-  organisation_id uuid not null references public.organisations(id) on delete cascade,
-  user_id uuid not null unique references auth.users(id) on delete cascade,
-  role text not null check (role in ('owner', 'documentation', 'viewer')),
-  display_name text,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
 
 create table if not exists public.shipments (
   id uuid primary key default gen_random_uuid(),
@@ -412,7 +412,7 @@ alter table public.ai_cache enable row level security;
 drop policy if exists organisations_select on public.organisations;
 drop policy if exists organisations_update on public.organisations;
 create policy organisations_select on public.organisations for select to authenticated
-  using (id in (select organisation_id from public.current_organisation_ids()));
+  using (id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy organisations_update on public.organisations for update to authenticated
   using (public.current_user_has_role(id, array['owner']))
   with check (public.current_user_has_role(id, array['owner']));
@@ -442,47 +442,47 @@ drop policy if exists issues_select on public.issues;
 drop policy if exists tasks_select on public.tasks;
 drop policy if exists approvals_select on public.approvals;
 create policy shipments_select on public.shipments for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (organisation_id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy shipments_write on public.shipments for all to authenticated
   using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
   with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
 create policy shipment_parties_select on public.shipment_parties for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (organisation_id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy shipment_parties_write on public.shipment_parties for all to authenticated
   using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
   with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
 create policy documents_select on public.documents for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (organisation_id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy documents_write on public.documents for all to authenticated
   using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
   with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
 create policy claims_select on public.claims for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (organisation_id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy claims_write on public.claims for all to authenticated
   using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
   with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
 create policy check_runs_select on public.check_runs for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (organisation_id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy check_runs_write on public.check_runs for all to authenticated
   using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
   with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
 create policy checks_select on public.checks for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (organisation_id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy checks_write on public.checks for all to authenticated
   using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
   with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
 create policy issues_select on public.issues for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (organisation_id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy issues_write on public.issues for all to authenticated
   using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
   with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
 create policy tasks_select on public.tasks for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (organisation_id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy tasks_write on public.tasks for all to authenticated
   using (public.current_user_has_role(organisation_id, array['owner', 'documentation']))
   with check (public.current_user_has_role(organisation_id, array['owner', 'documentation']));
 create policy approvals_select on public.approvals for select to authenticated
-  using (organisation_id in (select organisation_id from public.current_organisation_ids()));
+  using (organisation_id in (select organisation_id from public.current_organisation_ids() as org_ids(organisation_id)));
 create policy approvals_write on public.approvals for all to authenticated
   using (public.current_user_has_role(organisation_id, array['owner']))
   with check (public.current_user_has_role(organisation_id, array['owner']));
@@ -553,7 +553,7 @@ drop policy if exists documents_storage_select on storage.objects;
 create policy documents_storage_select on storage.objects for select to authenticated
 using (
   bucket_id = 'documents'
-  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids() as org_ids(organisation_id))
 );
 
 drop policy if exists documents_storage_insert on storage.objects;
@@ -562,25 +562,25 @@ drop policy if exists documents_storage_delete on storage.objects;
 create policy documents_storage_insert on storage.objects for insert to authenticated
 with check (
   bucket_id = 'documents'
-  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids() as org_ids(organisation_id))
   and public.current_user_has_role(split_part(name, '/', 1)::uuid, array['owner', 'documentation'])
 );
 
 create policy documents_storage_update on storage.objects for update to authenticated
 using (
   bucket_id = 'documents'
-  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids() as org_ids(organisation_id))
   and public.current_user_has_role(split_part(name, '/', 1)::uuid, array['owner', 'documentation'])
 )
 with check (
   bucket_id = 'documents'
-  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids() as org_ids(organisation_id))
   and public.current_user_has_role(split_part(name, '/', 1)::uuid, array['owner', 'documentation'])
 );
 
 create policy documents_storage_delete on storage.objects for delete to authenticated
 using (
   bucket_id = 'documents'
-  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids())
+  and split_part(name, '/', 1) in (select organisation_id::text from public.current_organisation_ids() as org_ids(organisation_id))
   and public.current_user_has_role(split_part(name, '/', 1)::uuid, array['owner', 'documentation'])
 );
