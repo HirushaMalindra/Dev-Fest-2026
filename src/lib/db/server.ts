@@ -9,6 +9,12 @@ export interface ServerContext {
   role: OrganisationRole;
 }
 
+export interface RequestActor {
+  supabase: SupabaseClient;
+  userId: string;
+  email: string | null;
+}
+
 export type AccessLevel = "read" | "write" | "owner";
 
 export class RequestAuthError extends Error {
@@ -30,6 +36,13 @@ export function roleCanAccess(role: OrganisationRole, access: AccessLevel): bool
   return role !== "viewer";
 }
 
+export function isPublicSandboxViewer(
+  profile: { role: string } | null,
+  organisation: { is_public_sandbox: boolean } | null,
+): boolean {
+  return profile?.role === "viewer" && organisation?.is_public_sandbox === true;
+}
+
 export function createServiceClient(): SupabaseClient {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -39,6 +52,28 @@ export function createServiceClient(): SupabaseClient {
   return createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+}
+
+export async function getRequestActor(request: Request): Promise<RequestActor> {
+  const service = createServiceClient();
+  const authorization = request.headers.get("authorization");
+  if (!authorization?.startsWith("Bearer ")) {
+    throw new RequestAuthError("Sign in to continue", 401);
+  }
+
+  const token = authorization.slice("Bearer ".length).trim();
+  const { data, error } = await service.auth.getUser(token);
+  if (error || !data.user) throw new RequestAuthError("Invalid or expired session", 401);
+
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+  if (!url || !anonKey) throw new Error("Supabase public environment variables are not configured");
+  const supabase = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+
+  return { supabase, userId: data.user.id, email: data.user.email ?? null };
 }
 
 export async function getServerContext(

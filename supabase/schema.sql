@@ -15,9 +15,11 @@ create table if not exists public.organisations (
   id uuid primary key default gen_random_uuid(),
   organisation_id uuid not null unique references public.organisations(id) deferrable initially deferred,
   name text not null,
+  is_public_sandbox boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table public.organisations add column if not exists is_public_sandbox boolean not null default false;
 
 create table if not exists public.profiles (
   id uuid primary key default gen_random_uuid(),
@@ -28,6 +30,54 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+create table if not exists public.organisation_access_requests (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references public.organisations(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  requested_at timestamptz not null default now(),
+  reviewed_by uuid references auth.users(id),
+  reviewed_at timestamptz
+);
+create unique index if not exists organisation_access_requests_pending_unique
+  on public.organisation_access_requests(organisation_id, user_id)
+  where status = 'pending';
+
+create or replace function public.create_organisation_for_current_user(organisation_name text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  new_organisation_id uuid := gen_random_uuid();
+  cleaned_name text := nullif(trim(organisation_name), '');
+begin
+  if auth.uid() is null or coalesce(auth.role(), '') <> 'authenticated' then
+    raise exception 'Sign in to create an organisation';
+  end if;
+  if cleaned_name is null then
+    raise exception 'Organisation name is required';
+  end if;
+  if exists (select 1 from public.profiles where user_id = auth.uid()) then
+    raise exception 'This user already belongs to an organisation';
+  end if;
+
+  insert into public.organisations (id, organisation_id, name)
+  values (new_organisation_id, new_organisation_id, cleaned_name);
+  insert into public.profiles (organisation_id, user_id, role, display_name)
+  values (
+    new_organisation_id,
+    auth.uid(),
+    'owner',
+    nullif(trim(coalesce(auth.jwt() -> 'user_metadata' ->> 'display_name', '')), '')
+  );
+  return new_organisation_id;
+end;
+$$;
+revoke all on function public.create_organisation_for_current_user(text) from public, anon;
+grant execute on function public.create_organisation_for_current_user(text) to authenticated;
 
 create or replace function public.current_organisation_ids()
 returns setof uuid
@@ -62,6 +112,89 @@ $$;
 
 revoke execute on function public.current_user_has_role(uuid, text[]) from public;
 grant execute on function public.current_user_has_role(uuid, text[]) to authenticated;
+
+create or replace function public.request_organisation_access(target_organisation_id uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  request_id uuid;
+begin
+  if auth.uid() is null or coalesce(auth.role(), '') <> 'authenticated' then
+    raise exception 'Sign in to request organisation access';
+  end if;
+  if exists (select 1 from public.profiles where user_id = auth.uid()) then
+    raise exception 'This user already belongs to an organisation';
+  end if;
+  if not exists (
+    select 1 from public.organisations
+    where id = target_organisation_id and not is_public_sandbox
+  ) then
+    raise exception 'Organisation not found';
+  end if;
+
+  insert into public.organisation_access_requests (organisation_id, user_id)
+  values (target_organisation_id, auth.uid())
+  on conflict (organisation_id, user_id) where status = 'pending'
+  do update set requested_at = now()
+  returning id into request_id;
+
+  return request_id;
+end;
+$$;
+revoke all on function public.request_organisation_access(uuid) from public, anon;
+grant execute on function public.request_organisation_access(uuid) to authenticated;
+
+create or replace function public.review_organisation_access_request(
+  request_id uuid,
+  decision text,
+  member_role text default 'documentation'
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  pending_request public.organisation_access_requests;
+begin
+  if auth.uid() is null or coalesce(auth.role(), '') <> 'authenticated' then
+    raise exception 'Sign in to review access requests';
+  end if;
+  if decision not in ('approve', 'reject') then
+    raise exception 'Invalid access request decision';
+  end if;
+  if decision = 'approve' and member_role not in ('documentation', 'viewer') then
+    raise exception 'Approved members can be documentation or viewer roles';
+  end if;
+
+  select * into pending_request
+  from public.organisation_access_requests
+  where id = request_id and status = 'pending'
+  for update;
+  if not found then
+    raise exception 'Pending access request not found';
+  end if;
+  if not public.current_user_has_role(pending_request.organisation_id, array['owner']) then
+    raise exception 'Only an organisation owner can review access requests';
+  end if;
+
+  if decision = 'approve' then
+    insert into public.profiles (organisation_id, user_id, role)
+    values (pending_request.organisation_id, pending_request.user_id, member_role);
+  end if;
+
+  update public.organisation_access_requests
+  set status = case when decision = 'approve' then 'approved' else 'rejected' end,
+      reviewed_by = auth.uid(),
+      reviewed_at = now()
+  where id = request_id;
+end;
+$$;
+revoke all on function public.review_organisation_access_request(uuid, text, text) from public, anon;
+grant execute on function public.review_organisation_access_request(uuid, text, text) to authenticated;
 
 create table if not exists public.shipments (
   id uuid primary key default gen_random_uuid(),
@@ -397,6 +530,7 @@ create trigger approvals_updated_at before update on public.approvals for each r
 
 alter table public.organisations enable row level security;
 alter table public.profiles enable row level security;
+alter table public.organisation_access_requests enable row level security;
 alter table public.shipments enable row level security;
 alter table public.shipment_parties enable row level security;
 alter table public.documents enable row level security;
@@ -422,6 +556,13 @@ drop policy if exists profiles_insert on public.profiles;
 drop policy if exists profiles_update on public.profiles;
 create policy profiles_select on public.profiles for select to authenticated
   using (user_id = auth.uid());
+
+drop policy if exists organisation_access_requests_select on public.organisation_access_requests;
+create policy organisation_access_requests_select on public.organisation_access_requests for select to authenticated
+  using (
+    user_id = auth.uid()
+    or public.current_user_has_role(organisation_id, array['owner'])
+  );
 
 drop policy if exists shipments_all on public.shipments;
 drop policy if exists shipment_parties_all on public.shipment_parties;
@@ -504,6 +645,7 @@ grant select on public.organisations, public.profiles, public.shipments,
   public.shipment_parties, public.documents, public.claims, public.check_runs,
   public.checks, public.issues, public.tasks, public.approvals, public.audit_events
   to authenticated;
+grant select on public.organisation_access_requests to authenticated;
 grant update on public.organisations to authenticated;
 grant insert, update, delete on public.shipments, public.shipment_parties,
   public.documents, public.claims, public.check_runs, public.checks,

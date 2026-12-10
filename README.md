@@ -35,15 +35,17 @@ Requirements: Node.js (current LTS), npm, and a Supabase project.
    ```
 
 2. Copy `.env.example` to `.env.local` (PowerShell: `Copy-Item .env.example .env.local`; macOS/Linux: `cp .env.example .env.local`). Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`. Keep the service-role key private and server-side.
-3. In a Supabase **development/test project**, run `supabase/schema.sql`, then `supabase/seed.sql`. Do not run the local seed in production. The schema grants table privileges to `authenticated` and relies on row-level security policies to restrict access; the seed creates a local owner (`local-owner@exportready.local` / `exportready-local-only`) and three starter shipments. Change the local password before exposing any environment beyond local evaluation. If the schema already exists and the app reports `permission denied for table profiles`, run only the table-grant block near the RLS policies in `supabase/schema.sql`; do not rerun the seed.
-4. To enable Gemini Path A, set `GEMINI_API_KEY` in `.env.local` and set `model` in `config/model.json` to a Gemini model ID available to your key. Keep `useCache` set to `false` for evaluation and recording.
-5. Start the app:
+3. In a Supabase **development/test project**, run `supabase/schema.sql`, then `supabase/seed.sql`. Do not run the local seed in production. The schema grants table privileges to `authenticated` and relies on row-level security policies to restrict access; the seed creates an email-login owner (`local-owner@exportready.local` / `exportready-local-only`) and three empty shipments. Change the local password before exposing any environment beyond local evaluation. If the schema already exists and the app reports `permission denied for table profiles`, run only the table-grant block near the RLS policies in `supabase/schema.sql`; do not rerun the seed.
+4. In Supabase Authentication, enable email/password sign-in and add `http://localhost:3000/onboarding` and `http://localhost:3000/reset-password` to the allowed redirect URLs. The first signed-up user can create an organisation as its owner; other users search by organisation name and wait for an owner to approve the request. Owners assign new members either the documentation or viewer role.
+5. To enable the public **Open read-only workspace** button, create a dedicated sandbox organisation and a real Supabase user whose profile has the `viewer` role. Mark only that sandbox organisation with `is_public_sandbox = true`, ensure it contains no live organisation data, and set `SUPABASE_SANDBOX_EMAIL` and `SUPABASE_SANDBOX_PASSWORD` in server-only environment variables. The endpoint refuses to issue a session unless the account is a viewer in the marked sandbox organisation. The password is never sent as browser code. Do not point the sandbox user at a customer's organisation.
+6. To enable Gemini Path A, set `GEMINI_API_KEY` in `.env.local` and set `model` in `config/model.json` to a Gemini model ID available to your key. Keep `useCache` set to `false` for evaluation and recording.
+7. Start the app:
 
    ```bash
    npm run dev
    ```
 
-Open `http://localhost:3000`, sign in with the seeded local account, and upload a document to a starter shipment. The starter records contain no documents or precomputed analysis.
+Open `http://localhost:3000`. Sign in with the seeded local account or create an account. Upload a document to a shipment; starter records contain no documents or precomputed analysis.
 
 ## Tests and evaluation
 

@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "ExportReady AI",
-  description: "Internal document-readiness check workspace",
+  description: "A document workspace for an internal document-readiness check.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
