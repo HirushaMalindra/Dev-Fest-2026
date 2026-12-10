@@ -13,7 +13,7 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; detail: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function signIn(event: React.FormEvent<HTMLFormElement>) {
@@ -25,7 +25,10 @@ export default function LoginPage() {
       if (signInError) throw new Error(signInError.message);
       router.replace("/workspace");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError({
+        message: "We couldn’t sign you in. Check your email and password.",
+        detail: cause instanceof Error ? cause.message : String(cause),
+      });
     } finally {
       setBusy(false);
     }
@@ -37,13 +40,30 @@ export default function LoginPage() {
     try {
       const response = await fetch("/api/auth/sandbox-login", { method: "POST" });
       const payload: unknown = await response.json();
-      if (!response.ok) throw new Error(z.object({ error: z.string() }).parse(payload).error);
+      if (!response.ok) {
+        const failure = z.object({
+          code: z.string().optional(),
+          error: z.string(),
+        }).parse(payload);
+        const message = failure.code === "SANDBOX_AUTH_FAILED"
+          ? "The read-only login credentials were rejected."
+          : failure.code === "SANDBOX_ACCOUNT_MISCONFIGURED"
+            ? "The read-only account is missing its viewer or sandbox organisation setup."
+            : failure.code === "SANDBOX_NOT_CONFIGURED"
+              ? "The read-only workspace has not been configured yet."
+              : "The read-only workspace could not connect to Supabase.";
+        setError({ message, detail: failure.error });
+        return;
+      }
       const result = z.object({ session: sessionSchema }).parse(payload);
       const { error: sessionError } = await getBrowserSupabaseClient().auth.setSession(result.session);
       if (sessionError) throw new Error(sessionError.message);
       router.replace("/workspace");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError({
+        message: "We couldn’t open the read-only workspace.",
+        detail: cause instanceof Error ? cause.message : String(cause),
+      });
     } finally {
       setBusy(false);
     }
@@ -66,8 +86,8 @@ export default function LoginPage() {
           <Link href="/reset-password" className="text-sm font-medium text-[#2454E6] underline underline-offset-2">Forgot password?</Link>
         </div>
         {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-950">
-          <p>We couldn’t sign you in. Check your details and try again.</p>
-          <details className="mt-2"><summary className="cursor-pointer font-semibold">Technical details</summary><pre className="mt-2 whitespace-pre-wrap text-xs">{error}</pre></details>
+          <p>{error.message}</p>
+          <details className="mt-2"><summary className="cursor-pointer font-semibold">Details</summary><pre className="mt-2 whitespace-pre-wrap text-xs">{error.detail}</pre></details>
         </div>}
         <button type="submit" disabled={busy} className="h-12 w-full rounded-md bg-[#2454E6] px-4 text-sm font-bold text-white hover:bg-blue-800 disabled:cursor-wait disabled:opacity-60">
           {busy ? "Signing in…" : "Sign in"}
