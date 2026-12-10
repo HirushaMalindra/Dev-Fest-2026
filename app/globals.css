@@ -1,12 +1,14 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
-  --primary: #1e293b;
-  --accent: #2563eb;
-  --border: #e4e5e7;
-  --muted: #f1f2f3;
+  --background: #f2f6fc;
+  --foreground: #14213d;
+  --primary: #10244a;
+  --accent: #2454e6;
+  --highlight: #83a9ff;
+  --paper: #ffffff;
+  --border: #dce4ef;
+  --muted: #eaf0f8;
 }
 
 @theme inline {
@@ -15,7 +17,7 @@
   --color-primary: var(--primary);
   --color-accent: var(--accent);
   --color-border: var(--border);
-  --font-sans: Arial, Helvetica, sans-serif;
+  --font-sans: "Segoe UI", Arial, sans-serif;
   --font-mono: "Fira Code", "Courier New", monospace;
 }
 
@@ -25,13 +27,9 @@ html { background: var(--background); }
 
 body {
   margin: 0;
-  background:
-    linear-gradient(rgba(30, 41, 59, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(30, 41, 59, 0.035) 1px, transparent 1px),
-    var(--background);
-  background-size: 32px 32px;
+  background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: "Segoe UI", Arial, sans-serif;
 }
 
 button, input, select, textarea { font: inherit; }

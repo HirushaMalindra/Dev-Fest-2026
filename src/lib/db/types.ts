@@ -21,6 +21,7 @@ export const issueStatusSchema = z.enum([
 ]);
 export const taskStatusSchema = z.enum(["open", "in_progress", "done", "cancelled"]);
 export const approvalDecisionSchema = z.enum(["approved", "rejected", "pending"]);
+export const organisationAccessRequestStatusSchema = z.enum(["pending", "approved", "rejected"]);
 
 export type OrganisationRole = z.infer<typeof organisationRoleSchema>;
 export type ClaimPath = z.infer<typeof claimPathSchema>;
@@ -30,11 +31,13 @@ export type Severity = z.infer<typeof severitySchema>;
 export type IssueStatus = z.infer<typeof issueStatusSchema>;
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export type ApprovalDecision = z.infer<typeof approvalDecisionSchema>;
+export type OrganisationAccessRequestStatus = z.infer<typeof organisationAccessRequestStatusSchema>;
 
 export const organisationSchema = z.object({
   id: z.string().uuid(),
   organisation_id: z.string().uuid(),
   name: z.string().min(1),
+  is_public_sandbox: z.boolean().default(false),
   created_at: z.string(),
   updated_at: z.string(),
 });
@@ -47,6 +50,16 @@ export const profileSchema = z.object({
   display_name: z.string().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
+});
+
+export const organisationAccessRequestSchema = z.object({
+  id: z.string().uuid(),
+  organisation_id: z.string().uuid(),
+  user_id: z.string().uuid(),
+  status: organisationAccessRequestStatusSchema,
+  requested_at: z.string(),
+  reviewed_by: z.string().uuid().nullable().optional(),
+  reviewed_at: z.string().nullable().optional(),
 });
 
 export const shipmentSchema = z.object({
@@ -207,6 +220,7 @@ export const aiCacheSchema = z.object({
 
 export type Organisation = z.infer<typeof organisationSchema>;
 export type Profile = z.infer<typeof profileSchema>;
+export type OrganisationAccessRequest = z.infer<typeof organisationAccessRequestSchema>;
 export type Shipment = z.infer<typeof shipmentSchema>;
 export type ShipmentParty = z.infer<typeof shipmentPartySchema>;
 export type Document = z.infer<typeof documentSchema>;

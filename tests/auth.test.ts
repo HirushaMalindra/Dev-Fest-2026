@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { getRequestErrorStatus, RequestAuthError, roleCanAccess } from "../src/lib/db/server";
+import {
+  getRequestErrorStatus,
+  isPublicSandboxViewer,
+  RequestAuthError,
+  roleCanAccess,
+} from "../src/lib/db/server";
 
 describe("role access", () => {
   it("allows all organisation roles to read", () => {
@@ -13,6 +18,14 @@ describe("role access", () => {
     expect(roleCanAccess("documentation", "write")).toBe(true);
     expect(roleCanAccess("documentation", "owner")).toBe(false);
     expect(roleCanAccess("owner", "owner")).toBe(true);
+  });
+
+  it("allows public sandbox login only for a viewer in the marked sandbox organisation", () => {
+    expect(isPublicSandboxViewer({ role: "viewer" }, { is_public_sandbox: true })).toBe(true);
+    expect(isPublicSandboxViewer({ role: "documentation" }, { is_public_sandbox: true })).toBe(false);
+    expect(isPublicSandboxViewer({ role: "owner" }, { is_public_sandbox: true })).toBe(false);
+    expect(isPublicSandboxViewer({ role: "viewer" }, { is_public_sandbox: false })).toBe(false);
+    expect(isPublicSandboxViewer(null, { is_public_sandbox: true })).toBe(false);
   });
 
   it("distinguishes auth, input, and server failures", () => {

@@ -64,10 +64,14 @@ const shipmentResponseSchema = z.object({
   shipment: z.object({
     shipment_reference: z.string().nullable().optional(),
     status: z.string(),
+    product_description: z.string().nullable().optional(),
+    incoterm: z.string().nullable().optional(),
+    transport_mode: z.string().nullable().optional(),
   }),
   parties: z.array(z.object({
     party_type: z.string(),
     address: z.string().nullable(),
+    legal_name: z.string().nullable().optional(),
   })),
   claims: z.array(reviewClaimSchema),
   check_runs: z.array(checkRunSchema),
@@ -261,6 +265,10 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
       void authenticatedFetch("/api/auth/me", { cache: "no-store" })
         .then(async (response) => {
           const payload: unknown = await response.json();
+          if (response.status === 403) {
+            router.replace("/onboarding");
+            return;
+          }
           if (!response.ok) throw new Error(z.object({ error: z.string() }).parse(payload).error);
           const profile = z.object({ role: z.enum(["owner", "documentation", "viewer"]) }).parse(payload);
           if (active) setRole(profile.role);
@@ -511,13 +519,14 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
   async function signOut() {
     const { error: signOutError } = await getBrowserSupabaseClient().auth.signOut();
     if (signOutError) setError(signOutError.message);
-    else router.replace("/");
+    else router.replace("/login");
   }
 
   const checkDiff = diffLatestCheckRuns(checkRuns, checks);
   const canWrite = role === "owner" || role === "documentation";
   const checklistStatus = getChecklistStatus(documents);
   const destination = parties.find((party) => party.party_type === "consignee")?.address ?? "Not entered";
+  const buyer = parties.find((party) => party.party_type === "buyer")?.legal_name ?? "Buyer not entered";
   const activeDocuments = documents.filter((document) => !document.superseded);
   const activeDocumentIds = new Set(activeDocuments.map((document) => document.id));
   const readinessClaims = activeDocuments.length > 0
@@ -579,22 +588,30 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
   ];
 
   return (
-    <main className="mx-auto w-full max-w-[1440px] px-5 py-8 sm:px-8 lg:py-10">
+    <main className="mx-auto w-full max-w-[1440px] px-5 py-6 sm:px-8 lg:py-8">
+      <div className="grid gap-6 lg:grid-cols-[210px_minmax(0,1fr)]">
+      <aside className="flex flex-col justify-between border-b border-slate-200 pb-4 lg:min-h-[calc(100vh-160px)] lg:border-b-0 lg:border-r lg:pb-0 lg:pr-5">
+        <nav aria-label="Workspace navigation" className="flex gap-2 overflow-x-auto lg:flex-col">
+          <Link href="/workspace" className="rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-white">Dashboard</Link>
+          <Link href="/workspace#shipments" className="rounded-md bg-[#E8EFFF] px-3 py-2 text-sm font-semibold text-[#2454E6]">Shipments</Link>
+        </nav>
+        <div className="border-t border-slate-200 pt-4 text-sm text-slate-700 lg:mt-auto">
+          <p className="truncate font-semibold">{email ?? "Current user"}</p>
+          <p className="mt-1 capitalize text-slate-500">{role ?? "Loading role"}</p>
+          <button type="button" onClick={() => void signOut()} className="mt-3 text-sm font-semibold text-[#2454E6] underline underline-offset-2">Sign out</button>
+        </div>
+      </aside>
+      <div className="min-w-0">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
-          <Link href="/" className="text-sm font-semibold text-blue-700 hover:text-blue-900">Back to shipments</Link>
-          <p className="mt-4 text-xs font-semibold text-blue-700">Shipment workspace</p>
-          <h1 className="mt-1 text-2xl font-bold text-slate-950">{shipmentName}</h1>
-          <p className="mt-1 text-sm text-slate-600">Internal document-readiness check</p>
+          <Link href="/workspace" className="text-sm font-semibold text-[#2454E6] hover:text-blue-900">Shipments</Link>
+          <p className="mt-3 text-sm font-semibold text-slate-600">Shipment workspace</p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#14213D]">{shipmentName}</h1>
+          <p className="mt-1 text-sm text-slate-600">{buyer} · {destination}</p>
+          <p className="mt-1 text-xs text-slate-500">internal document-readiness check</p>
         </div>
         <div className="flex items-center gap-3">
-          <p className="text-right text-sm text-slate-700">
-            <span className="block font-semibold">{email ?? "Current user"}</span>
-            <span className="text-xs capitalize text-slate-600">{role ?? "Loading role"}</span>
-          </p>
-          <button type="button" onClick={() => void signOut()} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50">
-            Sign out
-          </button>
+          <StatusBadge tone={gateEvaluation.passed ? "good" : "warning"}>{gateEvaluation.passed ? "Gates pass" : "Under review"}</StatusBadge>
         </div>
       </header>
       {error && <ErrorNotice error={error} onRetry={() => void refreshDocuments()} />}
@@ -610,7 +627,7 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
             type="button"
             onClick={() => setTab(item.id)}
             aria-current={tab === item.id ? "page" : undefined}
-            className={`min-h-10 rounded-md px-3 py-2 text-sm font-bold transition-colors ${tab === item.id ? "bg-slate-900 text-white" : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"}`}
+            className={`min-h-10 rounded-md px-3 py-2 text-sm font-bold transition-colors ${tab === item.id ? "bg-[#2454E6] text-white" : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"}`}
           >
             {item.label}
           </button>
@@ -1158,6 +1175,8 @@ export default function DocumentsClient({ shipmentId }: { shipmentId: string }) 
       )}
       </>
       )}
+      </div>
+      </div>
     </main>
   );
 }

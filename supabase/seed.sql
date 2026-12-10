@@ -21,6 +21,21 @@ begin
     on conflict (id) do update set
       email = excluded.email,
       updated_at = now();
+
+    insert into auth.identities (
+      provider_id, user_id, identity_data, provider,
+      last_sign_in_at, created_at, updated_at
+    )
+    values (
+      '10000000-0000-4000-8000-000000000001',
+      '10000000-0000-4000-8000-000000000001',
+      '{"sub":"10000000-0000-4000-8000-000000000001","email":"local-owner@exportready.local","email_verified":true,"phone_verified":false}',
+      'email',
+      now(), now(), now()
+    )
+    on conflict (provider_id, provider) do update set
+      identity_data = excluded.identity_data,
+      updated_at = now();
   end if;
 end;
 $$;
