@@ -29,6 +29,7 @@ export default function WorkspacePage() {
   const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([]);
   const [accessRoles, setAccessRoles] = useState<Record<string, "documentation" | "viewer">>({});
   const [shipmentsLoading, setShipmentsLoading] = useState(true);
+  const [accessRequestError, setAccessRequestError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [accessRequestBusy, setAccessRequestBusy] = useState<string | null>(null);
@@ -119,25 +120,35 @@ export default function WorkspacePage() {
             created_at: z.string(),
           })),
         }).parse(summaryPayload);
-        let requests: AccessRequest[] = [];
-        if (profile.role === "owner") {
-          const accessResponse = await authenticatedFetch("/api/auth/access-requests", { cache: "no-store" });
-          const accessPayload: unknown = await accessResponse.json();
-          if (!accessResponse.ok) throw new Error(z.object({ error: z.string() }).parse(accessPayload).error);
-          requests = z.object({ requests: z.array(z.object({
-            id: z.string().uuid(),
-            user_id: z.string().uuid(),
-            email: z.string(),
-            requested_at: z.string(),
-          })) }).parse(accessPayload).requests;
-        }
         if (active) {
           setRole(profile.role);
           setShipments(result.shipments);
           setSummary(summaryResult.summary);
           setActivity(summaryResult.activity);
-          setAccessRequests(requests);
           setError(null);
+          setShipmentsLoading(false);
+        }
+
+        if (profile.role === "owner") {
+          try {
+            const accessResponse = await authenticatedFetch("/api/auth/access-requests", { cache: "no-store" });
+            const accessPayload: unknown = await accessResponse.json();
+            if (!accessResponse.ok) throw new Error(z.object({ error: z.string() }).parse(accessPayload).error);
+            const requests = z.object({ requests: z.array(z.object({
+              id: z.string().uuid(),
+              user_id: z.string().uuid(),
+              email: z.string(),
+              requested_at: z.string(),
+            })) }).parse(accessPayload).requests;
+            if (active) {
+              setAccessRequests(requests);
+              setAccessRequestError(null);
+            }
+          } catch (cause) {
+            if (active) {
+              setAccessRequestError(cause instanceof Error ? cause.message : String(cause));
+            }
+          }
         }
       } catch (cause) {
         if (active) setError(cause instanceof Error ? cause.message : String(cause));
@@ -331,7 +342,21 @@ export default function WorkspacePage() {
 
           {role === "owner" && <section id="access-requests" className="mt-6 border border-slate-200 bg-white p-5 sm:p-6">
             <div className="flex items-center gap-2"><Users size={20} aria-hidden="true" className="text-[#2454E6]" /><h2 className="text-lg font-bold text-[#14213D]">Team access requests</h2></div>
-            {accessRequests.length === 0 ? <p className="mt-3 text-sm text-slate-600">No pending requests.</p> : (
+            {accessRequestError ? (
+              <div role="alert" className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                <p className="font-semibold">
+                  {accessRequestError.includes("organisation_access_requests")
+                    ? "Team access storage is missing from this Supabase project."
+                    : "Team access requests could not be loaded."}
+                </p>
+                <p className="mt-1">Run <code>supabase/schema.sql</code> in this development project’s Supabase SQL Editor, then retry.</p>
+                <details className="mt-2">
+                  <summary className="cursor-pointer font-semibold">Technical details</summary>
+                  <pre className="mt-2 whitespace-pre-wrap text-xs">{accessRequestError}</pre>
+                </details>
+                <button type="button" onClick={() => window.location.reload()} className="mt-3 rounded-md border border-amber-400 bg-white px-3 py-2 font-semibold">Retry</button>
+              </div>
+            ) : accessRequests.length === 0 ? <p className="mt-3 text-sm text-slate-600">No pending requests.</p> : (
               <ul className="mt-3 divide-y divide-slate-200">
                 {accessRequests.map((item) => (
                   <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
